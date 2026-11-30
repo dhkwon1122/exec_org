@@ -65,6 +65,25 @@ def layout(**_):
                 dbc.Button([html.I(className='bi bi-person-plus me-1'), '직접 추가'], id='pn-open', color='primary'),
             ], className='w-100'), md=3),
         ], className='g-2 mb-2'),
+        dcc.Store(id='pl-views-changed', data=0),
+        dbc.Row([
+            dbc.Col(dbc.InputGroup([
+                dbc.InputGroupText([html.I(className='bi bi-layout-three-columns me-1'), '보기']),
+                dbc.Select(id='pl-view', value=DEFAULT_VIEW, persistence=True, persistence_type='local'),
+            ], size='sm'), md=4),
+            dbc.Col(dbc.InputGroup([
+                dbc.Input(id='pl-view-name', placeholder='지금 열을 이 이름으로 저장 (예: 평가 보기)', size='sm'),
+                dbc.InputGroupText(dbc.Checkbox(id='pl-view-share', value=False, label='모두에게 공유',
+                                                className='small mb-0')),
+                dbc.Button('보기 저장', id='pl-view-save', color='secondary', outline=True, size='sm'),
+            ], size='sm'), md=6),
+            dbc.Col(dcc.ConfirmDialogProvider(
+                dbc.Button([html.I(className='bi bi-trash me-1'), '보기 삭제'], color='link', size='sm',
+                           className='text-danger'),
+                id='pl-view-del', message='고른 보기를 지울까요? (열 고르기만 지워지고 임원 정보는 그대로입니다)'),
+                md=2),
+        ], className='g-2 mb-1'),
+        dbc.Alert(id='pl-view-msg', is_open=False, duration=5000, className='small py-1 px-2 mb-1'),
         dbc.Row([
             dbc.Col(dcc.Dropdown(id='pl-cols', multi=True, persistence=True, persistence_type='local',
                                  placeholder='열 추가 — 엑셀로 올린 항목·평가·주요 이력·보직·메모 등'), md=5),
@@ -369,3 +388,59 @@ def save_edits(n, rows, cols, r):
     if not res['cells']:
         return '바뀐 칸이 없습니다.', True, 'secondary', no_update
     return f"{res['people']}명 · {res['cells']}칸을 저장했습니다.", True, 'success', (r or 0) + 1
+
+
+# ── 저장한 보기 ──────────────────────────────────────────────────────
+
+DEFAULT_VIEW = 'default'  # 기본 보기 (빈 값은 고르기 상자가 고를 수 없는 자리로 다룬다)
+
+def _me():
+    from services import auth
+    u = auth.current_user() or {}
+    return u.get('user_id', ''), auth.current_name()
+
+
+@callback(Output('pl-view', 'options'), Input('pl-views-changed', 'data'), Input('pl-refresh', 'data'))
+def view_options(_v, _r):
+    uid, _ = _me()
+    opts = [{'label': '기본 보기 (기본 열만)', 'value': DEFAULT_VIEW}]
+    for v in people_columns.list_views(uid):
+        mine = v['owner_id'] == uid
+        tag = ' · 공유' if v['shared'] else ''
+        if not mine:
+            tag = f" · {v['owner_name'] or '다른 사람'} 공유"
+        opts.append({'label': f"{v['name']} ({len(v['columns'])}열{tag})", 'value': str(v['id'])})
+    return opts
+
+
+@callback(Output('pl-cols', 'value', allow_duplicate=True), Output('pl-view-name', 'value', allow_duplicate=True),
+          Output('pl-view-share', 'value', allow_duplicate=True), Input('pl-view', 'value'),
+          prevent_initial_call='initial_duplicate')
+def apply_view(view_id):
+    """보기를 고르면 그 열로. 화면을 처음 열 때 '기본 보기'면 마지막에 고른 열을 그대로 둔다."""
+    if not view_id or view_id == DEFAULT_VIEW:
+        return ([], '', False) if ctx.triggered_id == 'pl-view' else (no_update, no_update, no_update)
+    uid, _ = _me()
+    v = next((x for x in people_columns.list_views(uid) if str(x['id']) == str(view_id)), None)
+    if v is None:
+        return no_update, no_update, no_update
+    return v['columns'], v['name'] if v['owner_id'] == uid else '', v['shared'] if v['owner_id'] == uid else False
+
+
+@callback(Output('pl-views-changed', 'data'), Output('pl-view', 'value'), Output('pl-view-msg', 'children'),
+          Output('pl-view-msg', 'is_open'), Output('pl-view-msg', 'color'),
+          Input('pl-view-save', 'n_clicks'), Input('pl-view-del', 'submit_n_clicks'),
+          State('pl-view-name', 'value'), State('pl-cols', 'value'), State('pl-view-share', 'value'),
+          State('pl-view', 'value'), State('pl-views-changed', 'data'), prevent_initial_call=True)
+def manage_view(_s, _d, name, cols, shared, view_id, n):
+    uid, uname = _me()
+    try:
+        if ctx.triggered_id == 'pl-view-save':
+            v = people_columns.save_view(name, cols or [], uid, uname, bool(shared))
+            return (n or 0) + 1, str(v['id']), f"'{v['name']}' 보기를 저장했습니다.", True, 'success'
+        if not view_id or view_id == DEFAULT_VIEW:
+            return no_update, no_update, '지울 보기를 고르세요 (기본 보기는 지울 수 없습니다).', True, 'warning'
+        people_columns.delete_view(int(view_id), uid)
+        return (n or 0) + 1, DEFAULT_VIEW, '보기를 지웠습니다.', True, 'secondary'
+    except ValueError as e:
+        return no_update, no_update, str(e), True, 'warning'
