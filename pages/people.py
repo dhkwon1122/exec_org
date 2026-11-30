@@ -4,7 +4,7 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, State, callback, ctx, dcc, html, no_update
 
 from components import ui
-from services import people_sync, store
+from services import people_columns, people_sync, store
 
 dash.register_page(__name__, path='/people', name='임원', title='업무 기록 · 임원')
 
@@ -65,6 +65,16 @@ def layout(**_):
                 dbc.Button([html.I(className='bi bi-person-plus me-1'), '직접 추가'], id='pn-open', color='primary'),
             ], className='w-100'), md=3),
         ], className='g-2 mb-2'),
+        dbc.Row([
+            dbc.Col(dcc.Dropdown(id='pl-cols', multi=True, persistence=True, persistence_type='local',
+                                 placeholder='열 추가 — 엑셀로 올린 항목·평가·주요 이력·보직·메모 등'), md=7),
+            dbc.Col(dbc.Checkbox(id='pl-export-all', value=False, label='모든 항목 + 평가·주요 이력 시트',
+                                 className='small'), md=3, className='d-flex align-items-center'),
+            dbc.Col(dbc.Button([html.I(className='bi bi-file-earmark-arrow-down me-1'), '엑셀 내보내기'], id='pl-export',
+                               color='secondary', outline=True, className='w-100',
+                               title='지금 목록(검색·재직/전체)을 보이는 열 그대로, 또는 모든 항목으로'), md=2),
+        ], className='g-2 mb-2'),
+        dcc.Download(id='pl-download'),
         dcc.Loading(dbc.Alert(id='pl-sync-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
         html.Div(id='pl-count', className='small text-muted mb-1'),
         html.Div(id='pl-list', className='mb-4'),
@@ -88,9 +98,20 @@ def _status_cell(p):
 _HEAD = ['사번', 'CL', '재직상태', '성명', '연차', '나이', '최종학력', '입사일', '근속', '소속', '기록']
 
 
-def _people_table(people):
+def _cell(v):
+    """추가 열 칸 — 여러 줄(주요 이력)은 줄을 살린다."""
+    if v in ('', None):
+        return '-'
+    text = str(v)
+    return html.Div(text, style={'whiteSpace': 'pre-wrap', 'minWidth': '160px' if '\n' in text else None})
+
+
+def _people_table(people, extra: list[str] | None = None):
+    """extra: 기본 열 뒤에 더 보일 열 (services/people_columns.py 열쇠)."""
+    extra = [k for k in extra or [] if k not in people_columns.DEFAULT]
+    more = people_columns.values(people, extra) if extra else [{} for _ in people]
     rows = []
-    for p in people:
+    for i, p in enumerate(people):
         name = [dcc.Link(p['name'], href=f"/people/{p['id']}", className='fw-semibold')]
         if not p['active']:
             name.append(dbc.Badge('추적 중지', color='light', text_color='secondary', className='ms-1 border'))
@@ -107,11 +128,12 @@ def _people_table(people):
             html.Td(p['org'] or '-', className='small'),
             html.Td([f"{p['count']}건", html.Div(p['last_at'][:10], className='text-muted')
                      if p['last_at'] else None], className='small text-nowrap'),
+            *[html.Td(_cell(more[i][k]), className='small') for k in extra],
         ], className='text-muted' if not p['employed'] else None))
     for row in rows:
         cells = row.children
         row.children = [cells[3], *cells[:3], *cells[4:]]
-    headings = [_HEAD[3], *_HEAD[:3], *_HEAD[4:]]
+    headings = [_HEAD[3], *_HEAD[:3], *_HEAD[4:], *[people_columns.label(k) for k in extra]]
     table = dbc.Table([html.Thead(html.Tr([html.Th(h, className='text-nowrap') for h in headings])), html.Tbody(rows)],
                      hover=True, size='sm', responsive=True, className='people-table align-middle mb-0 small')
     cards = [dbc.Card(dbc.CardBody([
@@ -131,11 +153,11 @@ def toggle_all(n, show_all):
 @callback(Output('pl-list', 'children'), Output('pl-count', 'children'), Output('pl-all-btn', 'children'),
           Output('pl-recent', 'children'),
           Input('pl-q', 'value'), Input('pl-all', 'data'), Input('pl-refresh', 'data'),
-          Input('history-changed', 'data'))
-def render(q, show_all, _, _h):
-    people = store.list_people(q or '', include_inactive=True, employed_only=not show_all, order='rank')
+          Input('history-changed', 'data'), Input('pl-cols', 'value'))
+def render(q, show_all, _, _h, cols=None):
+    people = people_columns.list_people(q, show_all)
     if people:
-        rows = _people_table(people)
+        rows = _people_table(people, cols)
     elif q:
         rows = dbc.Alert('검색 결과가 없습니다.', color='light')
     else:
@@ -258,3 +280,23 @@ def sync_from_people_in_sait(n_sync, _c, n_apply, plan, *chosen_and_n):
         if r[key]:
             lines.append(html.Div(f'{label}: ' + ', '.join(r[key])))
     return (False, None, nu) + keep + (lines, True, 'success', (n or 0) + 1)
+
+
+@callback(Output('pl-cols', 'options'), Input('pl-refresh', 'data'))
+def column_options(_):
+    """고를 수 있는 열 — 엑셀로 새 항목·평가를 올리면 여기에 생긴다."""
+    return people_columns.catalog()
+
+
+@callback(Output('pl-download', 'data'), Input('pl-export', 'n_clicks'), State('pl-q', 'value'),
+          State('pl-all', 'data'), State('pl-cols', 'value'), State('pl-export-all', 'value'),
+          prevent_initial_call=True)
+def export(n, q, show_all, cols, everything):
+    """지금 목록(검색·재직/전체)을 엑셀로 — 보이는 열 그대로, 또는 모든 항목 + 평가·주요 이력 시트."""
+    if not n:
+        return no_update
+    people = people_columns.list_people(q, show_all)
+    keys = people_columns.all_keys() if everything else \
+        people_columns.DEFAULT + [k for k in cols or [] if k not in people_columns.DEFAULT]
+    return dcc.send_bytes(people_columns.export_xlsx(people, keys, detail_sheets=bool(everything)),
+                          people_columns.export_filename())

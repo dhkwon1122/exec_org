@@ -1,0 +1,169 @@
+"""임원 목록의 열 고르기·엑셀 내보내기 — 기본 정보 + 엑셀로 올린 추가 항목·평가·주요 이력을 열로.
+
+열 열쇠(key)
+  기본 칸        'name', 'source_id', 'position', … (BASE)
+  추가 항목      'attr:<항목 이름>'       (person_attributes)
+  평가           'eval:<연도>:<종류>'      (person_evaluations — 등급)
+  주요 이력      'highlights'             (person_highlights 를 줄마다 '날짜 내용')
+"""
+import io
+from collections import defaultdict
+from datetime import date
+
+from sqlalchemy import select
+
+from services import db, store
+from services.db import PersonAttribute, PersonEvaluation, PersonHighlight
+
+# (열쇠, 제목) — 앞의 DEFAULT 는 목록에 늘 보이는 열
+BASE = [
+    ('name', '성명'), ('source_id', '사번'), ('position', 'CL'), ('status', '재직상태'), ('grade_years', '연차'),
+    ('age', '나이'), ('education', '최종학력'), ('hire_date', '입사일'), ('tenure', '근속'), ('org', '소속'),
+    ('count', '기록'),
+    ('assignment', '보직'), ('org_path', '조직 경로'), ('aliases', '별칭'), ('note', '메모'),
+    ('birth_year', '출생연도'), ('promotion_date', '승격일'), ('employment_status', '재직상태(인사)'),
+    ('last_at', '마지막 기록'), ('active', '추적'),
+]
+LABELS = dict(BASE)
+DEFAULT = ['name', 'source_id', 'position', 'status', 'grade_years', 'age', 'education', 'hire_date', 'tenure',
+           'org', 'count']
+
+
+def catalog() -> list[dict]:
+    """고를 수 있는 열 [{'label', 'value'}] — 기본 칸, 추가 항목, 평가(최근 연도 먼저), 주요 이력."""
+    with db.SessionLocal() as s:
+        attrs = sorted(set(s.scalars(select(PersonAttribute.name))))
+        evals = sorted(set(s.execute(select(PersonEvaluation.year, PersonEvaluation.kind)).all()),
+                       key=lambda x: (-x[0], x[1]))
+        has_hl = s.scalar(select(PersonHighlight.id).limit(1)) is not None
+    out = [{'label': label, 'value': key} for key, label in BASE if key not in DEFAULT]
+    out += [{'label': f'[추가 항목] {a}', 'value': f'attr:{a}'} for a in attrs]
+    out += [{'label': f'[평가] {y} {k}', 'value': f'eval:{y}:{k}'} for y, k in evals]
+    if has_hl:
+        out.append({'label': '[주요 이력]', 'value': 'highlights'})
+    return out
+
+
+def label(key: str) -> str:
+    if key.startswith('attr:'):
+        return key[5:]
+    if key.startswith('eval:'):
+        _, y, k = key.split(':', 2)
+        return f'{y} {k}'
+    if key == 'highlights':
+        return '주요 이력'
+    return LABELS.get(key, key)
+
+
+def _extra(person_ids: list[int]) -> tuple[dict, dict, dict]:
+    """사람별 (추가 항목 {이름: 값}, 평가 {(연도, 종류): 등급}, 주요 이력 [줄])."""
+    attrs, evals, hls = defaultdict(dict), defaultdict(dict), defaultdict(list)
+    if not person_ids:
+        return attrs, evals, hls
+    with db.SessionLocal() as s:
+        for pid, name, value in s.execute(select(PersonAttribute.person_id, PersonAttribute.name, PersonAttribute.value)
+                                          .where(PersonAttribute.person_id.in_(person_ids))):
+            attrs[pid][name] = value or ''
+        for pid, year, kind, grade in s.execute(select(PersonEvaluation.person_id, PersonEvaluation.year,
+                                                       PersonEvaluation.kind, PersonEvaluation.grade)
+                                                .where(PersonEvaluation.person_id.in_(person_ids))):
+            evals[pid][(year, kind)] = grade or ''
+        for pid, d, text in s.execute(select(PersonHighlight.person_id, PersonHighlight.date, PersonHighlight.text)
+                                      .where(PersonHighlight.person_id.in_(person_ids))
+                                      .order_by(PersonHighlight.person_id, PersonHighlight.sort, PersonHighlight.id)):
+            hls[pid].append(f'{d} {text}'.strip())
+    return attrs, evals, hls
+
+
+def _status(p: dict) -> str:
+    if p['hr_state'] == 'former':
+        return '퇴직·전출'
+    return p['employment_status'] or ('재직' if p['hr_state'] == 'current' else '')
+
+
+def values(people: list[dict], keys: list[str]) -> list[dict]:
+    """사람마다 {열쇠: 보일 값(글자·숫자)}."""
+    attrs, evals, hls = _extra([p['id'] for p in people])
+    out = []
+    for p in people:
+        row = {}
+        for k in keys:
+            if k.startswith('attr:'):
+                v = attrs[p['id']].get(k[5:], '')
+            elif k.startswith('eval:'):
+                _, y, kind = k.split(':', 2)
+                v = evals[p['id']].get((int(y), kind), '') if y.isdigit() else ''
+            elif k == 'highlights':
+                v = '\n'.join(hls[p['id']])
+            elif k == 'status':
+                v = _status(p)
+            elif k == 'aliases':
+                v = ', '.join(p['aliases'])
+            elif k == 'active':
+                v = '추적' if p['active'] else '추적 중지'
+            elif k == 'last_at':
+                v = (p.get('last_at') or '')[:10]
+            else:
+                v = p.get(k, '')
+            row[k] = '' if v is None else v
+        out.append(row)
+    return out
+
+
+def export_filename(today: date | None = None) -> str:
+    d = today or date.today()
+    return f"({d:%y}-{d:%m%d}) 대외비_SAIT 임원 현황.xlsx"
+
+
+def export_xlsx(people: list[dict], keys: list[str], detail_sheets: bool = False) -> bytes:
+    """임원 목록 → 엑셀. keys 열 순서대로 '임원' 시트. detail_sheets 면 '평가'·'주요 이력' 시트도 (한 줄에 하나씩 —
+    다시 엑셀 업로드로 고쳐 올리기 쉽게)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '임원'
+    ws.append([label(k) for k in keys])
+    for row in values(people, keys):
+        ws.append([row[k] for k in keys])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for i, k in enumerate(keys, 1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = 40 if k in ('highlights', 'note', 'org_path') else 14
+    for r in ws.iter_rows(min_row=2):
+        for c in r:
+            c.alignment = Alignment(wrap_text=True, vertical='top')
+    ws.freeze_panes = 'B2'
+    if detail_sheets:
+        _, evals, _ = _extra([p['id'] for p in people])
+        ev = wb.create_sheet('평가')
+        ev.append(['사번', '성명', '연도', '평가 종류', '등급'])
+        hl = wb.create_sheet('주요 이력')
+        hl.append(['사번', '성명', '날짜', '내용'])
+        with db.SessionLocal() as s:
+            dates = defaultdict(list)
+            for pid, d, text in s.execute(select(PersonHighlight.person_id, PersonHighlight.date, PersonHighlight.text)
+                                          .where(PersonHighlight.person_id.in_([p['id'] for p in people] or [0]))
+                                          .order_by(PersonHighlight.person_id, PersonHighlight.sort, PersonHighlight.id)):
+                dates[pid].append((d or '', text))
+        for p in people:
+            for (y, k), g in sorted(evals[p['id']].items(), key=lambda x: (-x[0][0], x[0][1])):
+                ev.append([p['source_id'], p['name'], y, k, g])
+            for d, text in dates[p['id']]:
+                hl.append([p['source_id'], p['name'], d, text])
+        for sheet in (ev, hl):
+            for c in sheet[1]:
+                c.font = Font(bold=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def all_keys() -> list[str]:
+    """내보내기 '모든 항목' — 기본 열 + 고를 수 있는 모든 열."""
+    return DEFAULT + [o['value'] for o in catalog()]
+
+
+def list_people(q: str = '', show_all: bool = False) -> list[dict]:
+    """임원 목록 화면과 같은 사람들 (검색어·재직만/전체)."""
+    return store.list_people(q or '', include_inactive=True, employed_only=not show_all, order='rank')
