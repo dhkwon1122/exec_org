@@ -17,6 +17,11 @@ def person_form(prefix: str):
             dbc.Col([dbc.Label('직위'), dbc.Input(id=f'{prefix}-position', placeholder='예: 부사장')], md=4),
             dbc.Col([dbc.Label('소속'), dbc.Input(id=f'{prefix}-org', placeholder='예: ○○연구센터')], md=4),
         ], className='g-2 mb-2'),
+        dbc.Label('사번'),
+        dbc.Input(id=f'{prefix}-sid', className='mb-1', placeholder='예: 12345678 (모르면 비워 두기)'),
+        html.Div(id=f'{prefix}-sid-hint', className='small text-muted mb-2',
+                 children='사번을 넣으면 "People in SAIT에서 불러오기"가 이 사번으로 직위·소속·입사일 등을 채웁니다. '
+                          '비어 있을 때만 넣을 수 있습니다.'),
         dbc.Label('별칭 (쉼표 구분)'),
         dbc.Input(id=f'{prefix}-aliases', className='mb-1', placeholder='예: 김부사장, 김 부사장, 센터장님'),
         html.Div('원문에서 이 사람을 부르는 다른 이름들 — 이름이나 별칭이 나오면 그 기록이 자동으로 연결됩니다.',
@@ -101,8 +106,9 @@ def layout(**_):
         html.Div(id='pl-count', className='small text-muted mb-1'),
         dcc.Store(id='pl-editing', data=False),
         html.Div(id='pl-edit-box', style={'display': 'none'}, className='mb-4', children=[
-            html.Div(['칸을 눌러 고친 뒤 ', html.B('저장'), '을 누르세요. 회색 칸(사번·재직상태·입사일 등 People in SAIT 에서 '
-                      '불러오는 칸과 나이·연차·근속 같은 계산값)은 고칠 수 없습니다. 바꾼 내용은 임원 기록에 남습니다.'],
+            html.Div(['칸을 눌러 고친 뒤 ', html.B('저장'), '을 누르세요. 회색 칸(재직상태·입사일 등 People in SAIT 에서 '
+                      '불러오는 칸과 나이·연차·근속 같은 계산값)은 고칠 수 없습니다. 사번은 비어 있는 칸(노란색)만 채울 수 '
+                      '있습니다. 바꾼 내용은 임원 기록에 남습니다.'],
                      className='small text-muted mb-2'),
             dash_table.DataTable(id='pl-edit-table', data=[], columns=[], editable=True, page_action='none',
                                  style_table={'overflowX': 'auto', 'maxHeight': '70vh', 'overflowY': 'auto'},
@@ -205,8 +211,12 @@ def render(q, show_all, _, _h, cols=None):
         rows = dbc.Alert('등록된 임원이 없습니다. "People in SAIT에서 불러오기" 또는 "직접 추가"로 등록하세요.',
                          color='light')
     n_emp = sum(p['employed'] for p in people)
+    no_sid = sum(1 for p in people if not p['source_id'])
     count = (f'전체 {len(people)}명 (재직 {n_emp} · 퇴직·전출 등 {len(people) - n_emp})' if show_all
              else f'재직 중인 임원 {len(people)}명')
+    if no_sid:  # 사번이 없으면 People in SAIT 불러오기로 정보가 채워지지 않는다
+        count = [count, html.Span(f' · 사번 없음 {no_sid}명 — "표에서 수정"이나 임원 화면의 "수정"에서 채우세요',
+                                  className='text-warning-emphasis')]
     btn = ([html.I(className='bi bi-people me-1'), '재직 임원만 보기'] if show_all
            else [html.I(className='bi bi-clock-history me-1'), '전체 조회 (퇴직·전출 포함)'])
     recent = store.search_history('', entry_types=['동향'], limit=15)
@@ -220,8 +230,9 @@ def render(q, show_all, _, _h, cols=None):
           Output('pn-org', 'value'), Output('pn-aliases', 'value'), Output('pn-note', 'value'),
           Input('pn-open', 'n_clicks'), Input('pn-cancel', 'n_clicks'), Input('pn-save', 'n_clicks'),
           State('pn-name', 'value'), State('pn-position', 'value'), State('pn-org', 'value'),
-          State('pn-aliases', 'value'), State('pn-note', 'value'), prevent_initial_call=True)
-def add_person(_o, _c, _s, name, position, org, aliases, note):
+          State('pn-aliases', 'value'), State('pn-note', 'value'), State('pn-sid', 'value'),
+          prevent_initial_call=True)
+def add_person(_o, _c, _s, name, position, org, aliases, note, sid=''):
     nu = no_update
     if ctx.triggered_id not in ('pn-open', 'pn-cancel', 'pn-save'):
         return (nu,) * 9
@@ -230,7 +241,7 @@ def add_person(_o, _c, _s, name, position, org, aliases, note):
     if ctx.triggered_id == 'pn-cancel':
         return False, '', False, nu, nu, nu, nu, nu, nu
     try:
-        p = store.create_person(name, position or '', org or '', aliases or '', note or '')
+        p = store.create_person(name, position or '', org or '', aliases or '', note or '', source_id=sid or '')
     except ValueError as e:
         return True, str(e), True, nu, nu, nu, nu, nu, nu
     return False, '', False, f"/people/{p['id']}", nu, nu, nu, nu, nu
@@ -248,6 +259,14 @@ def _plan_layout():
     """제안 창 내용 — 체크 목록은 콜백 State 로 읽으므로 처음부터 자리를 만들어 둔다."""
     return [
         html.Div(id='ps-head', className='mb-3'),
+        html.Div([
+            html.Div([html.Span('덮어쓸 항목', className='fw-semibold me-2'),
+                      html.Span('체크를 풀면 그 항목은 모든 임원에게서 덮어쓰지 않습니다 (빈 칸 채우기는 그대로). '
+                                '반영하면 이 설정을 기억해 다음 불러오기의 기본값이 됩니다.', className='small text-muted')],
+                     className='mb-1'),
+            dbc.Checklist(id='ps-fields', inline=True, value=[], className='ms-2 small',
+                          options=[{'label': v, 'value': k} for k, v in people_sync.ALL_FIELDS.items()]),
+        ], className='mb-3 p-2 border rounded'),
         *[html.Div([
             html.Div([html.Span(id=f'ps-title-{kind}', className='fw-semibold me-2'),
                       html.Span(_PLAN_HINTS[kind], className='small text-muted')], className='mb-1'),
@@ -277,13 +296,14 @@ def _plan_view(plan: dict) -> list:
     missing = plan['missing']
     out += [['People in SAIT 최신 인원에 없는 임원(퇴임·이동?): ', ', '.join(missing),
              ' — 더 추적하지 않으려면 임원 화면에서 "추적 중지"'] if missing else '', bool(missing)]
+    out.append(sorted(set(people_sync.ALL_FIELDS) - people_sync.protected_fields()))  # 덮어쓸 항목
     return out
 
 
 _PLAN_OUTPUTS = [Output('ps-head', 'children')] + [
     o for kind, _ in _PLAN_KINDS for o in (Output(f'ps-group-{kind}', 'style'), Output(f'ps-title-{kind}', 'children'),
                                            Output(f'ps-{kind}', 'options'), Output(f'ps-{kind}', 'value'))
-] + [Output('ps-missing', 'children'), Output('ps-missing', 'is_open')]
+] + [Output('ps-missing', 'children'), Output('ps-missing', 'is_open'), Output('ps-fields', 'value')]
 
 
 @callback(Output('ps-modal', 'is_open'), Output('ps-plan', 'data'), Output('ps-apply', 'disabled'), *_PLAN_OUTPUTS,
@@ -291,7 +311,7 @@ _PLAN_OUTPUTS = [Output('ps-head', 'children')] + [
           Output('pl-refresh', 'data', allow_duplicate=True),
           Input('pl-sync', 'n_clicks'), Input('ps-cancel', 'n_clicks'), Input('ps-apply', 'n_clicks'),
           State('ps-plan', 'data'), *[State(f'ps-{kind}', 'value') for kind, _ in _PLAN_KINDS],
-          State('pl-refresh', 'data'), prevent_initial_call=True)
+          State('ps-fields', 'value'), State('pl-refresh', 'data'), prevent_initial_call=True)
 def sync_from_people_in_sait(n_sync, _c, n_apply, plan, *chosen_and_n):
     nu = no_update
     keep = (nu,) * len(_PLAN_OUTPUTS)
@@ -308,8 +328,9 @@ def sync_from_people_in_sait(n_sync, _c, n_apply, plan, *chosen_and_n):
         return (True, plan, not (plan['items'] or plan['career_new']), *_plan_view(plan), nu, False, nu, nu)
     if trig != 'ps-apply' or not plan:
         return (nu,) * 3 + keep + (nu,) * 4
-    *chosen, n = chosen_and_n
+    *chosen, fields, n = chosen_and_n
     try:
+        people_sync.set_protected_fields(set(people_sync.ALL_FIELDS) - set(fields or []))  # 다음 불러오기의 기본값
         r = people_sync.apply_sync(plan, [k for v in chosen for k in (v or [])])
     except people_sync.SyncError as e:
         return (nu,) * 3 + keep + (str(e), True, 'danger', nu)
@@ -370,6 +391,11 @@ def render_edit(editing, q, show_all, cols, _):
     columns = [{'name': people_columns.label(k), 'id': k, 'editable': people_columns.editable(k)} for k in keys]
     gray = [{'if': {'column_id': k}, 'backgroundColor': 'var(--bs-tertiary-bg)', 'color': 'var(--bs-secondary-color)'}
             for k in keys if not people_columns.editable(k)]
+    # 사번은 비어 있는 칸만 채울 수 있다 — 이미 있는 사번은 회색, 빈 칸은 노랗게 (채워 주세요)
+    gray += [{'if': {'column_id': 'source_id', 'filter_query': '{source_id} != ""'},
+              'backgroundColor': 'var(--bs-tertiary-bg)', 'color': 'var(--bs-secondary-color)'},
+             {'if': {'column_id': 'source_id', 'filter_query': '{source_id} = ""'},
+              'backgroundColor': 'rgba(255,193,7,.15)'}]
     return {}, {'display': 'none'}, data, columns, gray
 
 
@@ -444,3 +470,17 @@ def manage_view(_s, _d, name, cols, shared, view_id, n):
         return (n or 0) + 1, DEFAULT_VIEW, '보기를 지웠습니다.', True, 'secondary'
     except ValueError as e:
         return no_update, no_update, str(e), True, 'warning'
+
+
+@callback(Output('pn-sid', 'value'), Input('pn-open', 'n_clicks'), prevent_initial_call=True)
+def clear_new_sid(_):
+    return ''
+
+
+@callback(Output('ps-set', 'value', allow_duplicate=True), Input('ps-fields', 'value'), State('ps-plan', 'data'),
+          prevent_initial_call=True)
+def choose_fields(fields, plan):
+    """'덮어쓸 항목'을 바꾸면 그 항목의 정보 변경 제안을 한꺼번에 고르거나 푼다 (사람별로 다시 고칠 수 있다)."""
+    if not plan or ctx.triggered_id != 'ps-fields':
+        return no_update
+    return people_sync.set_keys_for(plan, fields)

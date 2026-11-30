@@ -1520,6 +1520,15 @@ def update_person(person_id: int, **fields) -> dict:
                 setattr(p, k, (fields[k] or '').strip())
         if 'aliases' in fields:
             p.aliases = _join_keywords(fields['aliases'])
+        if 'source_id' in fields:  # 사번 — 비어 있을 때만 채운다 (People in SAIT 불러오기가 이 사번으로 잇는다)
+            sid = norm_sid(fields['source_id'])
+            if sid and sid != (p.source_id or ''):
+                if p.source_id:
+                    raise ValueError(f'이미 사번({p.source_id})이 있습니다 — 사번은 비어 있을 때만 채울 수 있습니다.')
+                other = s.scalar(select(Person).where(Person.source_id == sid, Person.id != p.id))
+                if other is not None:
+                    raise ValueError(f'사번 {sid} 은(는) 이미 {other.name} 에게 있습니다.')
+                p.source_id = sid
         if 'active' in fields:
             p.active = bool(fields['active'])
         s.commit()

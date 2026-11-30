@@ -312,3 +312,47 @@ def test_hr_figures():
     f = store.hr_figures('1968', '1995-03-01', '2023-01-01', today=date(2026, 10, 18))
     assert f == {'age': 58, 'grade_years': 4, 'tenure': 31.7}  # 연차 기준일 2027-03-01
     assert store.hr_figures('', 'x', '', today=date(2026, 10, 18)) == {'age': None, 'grade_years': None, 'tenure': None}
+
+
+def test_protected_fields_are_not_overwritten_by_default(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path / 'data'))
+    people_sync.sync_people()
+    by_name = {p['name']: p for p in store.list_people()}
+    _researchers(env, [('E001', '김영수', '미래전략실', 'D09', '사장', '', '', '재직', '2026', '10', 'Y'),
+                       ('E002', '이민정', 'AI연구소', 'D02', '부사장', '', '', '재직', '2026', '10', 'Y')]
+                 + [r for r in ROWS if r[0] not in ('E001', 'E002')])
+    assert people_sync.protected_fields() == set()
+    people_sync.set_protected_fields(['org', '없는 칸'])
+    assert people_sync.protected_fields() == {'org'}
+    plan = people_sync.plan_sync()
+    sets = {i['key']: i for i in plan['items'] if i['kind'] == 'set'}
+    assert sets['set:E001:org']['protected'] and not sets['set:E001:position']['protected']
+    assert sorted(k for k in people_sync.default_keys(plan) if k.startswith('set')) == \
+        ['set:E001:position', 'set:E002:position']  # 소속은 기본 해제
+    assert sorted(people_sync.set_keys_for(plan, ['position', 'org'])) == sorted(sets)  # 다시 고르면 한꺼번에
+    r = people_sync.apply_sync(plan, people_sync.default_keys(plan))
+    assert r['kept'] == []  # 덮어쓰지 않는 항목은 사람별 '유지'로 따로 기억하지 않음
+    p = store.get_person(by_name['김영수']['id'])
+    assert (p['position'], p['org']) == ('사장', '전략기획실')
+    # 사람별로 다시 고르면 그 사람만 덮어쓴다
+    plan = people_sync.plan_sync()
+    people_sync.apply_sync(plan, ['set:E002:org'])
+    assert store.get_person(by_name['이민정']['id'])['org'] == 'AI연구소'
+    assert store.get_person(by_name['김영수']['id'])['org'] == '전략기획실'
+
+
+def test_sync_popup_field_checklist(env, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path / 'data'))
+    import app  # noqa: F401
+    from pages import people as page
+    people_sync.sync_people()
+    _researchers(env, [('E001', '김영수', '미래전략실', 'D09', '사장', '', '', '재직', '2026', '10', 'Y')]
+                 + [r for r in ROWS if r[0] != 'E001'])
+    people_sync.set_protected_fields(['org'])
+    plan = people_sync.plan_sync()
+    view = page._plan_view(plan)
+    assert 'org' not in view[-1] and 'position' in view[-1]  # 덮어쓸 항목 체크 — 소속만 빠짐
+    monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='ps-fields'))
+    assert sorted(page.choose_fields(['position', 'org'], plan)) == ['set:E001:org', 'set:E001:position']
+    assert page.choose_fields([], plan) == []

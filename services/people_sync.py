@@ -290,6 +290,31 @@ HR_FIELDS = {'employment_status': '재직상태', 'birth_year': '출생연도', 
 ALL_FIELDS = {**FIELDS, **HR_FIELDS}
 
 
+_PROTECT_FILE = 'people_sync_fields.json'
+
+
+def protected_fields() -> set[str]:
+    """덮어쓰지 않기로 한 항목 (불러오기 창의 '덮어쓸 항목'에서 체크 해제한 것) — 다음 불러오기에도 기본값."""
+    import os
+    try:
+        with open(os.path.join(db.DATA_DIR, _PROTECT_FILE), encoding='utf-8') as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    return {x for x in v if x in ALL_FIELDS} if isinstance(v, list) else set()
+
+
+def set_protected_fields(fields) -> set[str]:
+    import os
+    fields = sorted({f for f in fields or [] if f in ALL_FIELDS})
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    path = os.path.join(db.DATA_DIR, _PROTECT_FILE)
+    with open(path + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(fields, f, ensure_ascii=False)
+    os.replace(path + '.tmp', path)
+    return set(fields)
+
+
 def _skip_of(p: Person) -> dict:
     try:
         v = json.loads(p.sync_skip or '{}')
@@ -328,6 +353,7 @@ def plan_sync() -> dict:
     aliases = _title_aliases(execs)
     past_aliases = _title_aliases(execs + past)
     items, unchanged = [], 0
+    protect = protected_fields()
     unlinked_by_name: dict[str, list[Person]] = {}
     for p in people:
         if not p.source_id and p.role != 'leader':  # 리더(services/leader_sync.py)는 이름으로 잇지 않는다
@@ -369,6 +395,7 @@ def plan_sync() -> dict:
             kept = skip.get(f) == new
             items.append({'key': f'set:{sid}:{f}', 'kind': 'set', 'source_id': sid, 'person_id': p.id,
                           'name': p.name, 'field': f, 'old': old, 'new': new, 'kept': kept,
+                          'protected': f in protect,
                           'label': f"{p.name} {ALL_FIELDS[f]}: {old or '(없음)'} → {new or '(없음)'}"
                                    + (' (지난번에 유지함)' if kept else '')})
         if not diffs and p.source_id == sid and not is_past:
@@ -381,8 +408,15 @@ def plan_sync() -> dict:
 
 
 def default_keys(plan: dict) -> list[str]:
-    """기본으로 고를 제안 — 지난번에 유지하기로 한 덮어쓰기만 빼고 전부."""
-    return [i['key'] for i in plan['items'] if not i.get('kept')]
+    """기본으로 고를 제안 — 지난번에 유지하기로 한 덮어쓰기와 덮어쓰지 않는 항목만 빼고 전부."""
+    return [i['key'] for i in plan['items'] if not i.get('kept') and not i.get('protected')]
+
+
+def set_keys_for(plan: dict, fields) -> list[str]:
+    """'덮어쓸 항목' 으로 고른 항목의 정보 변경 제안 (지난번에 유지한 것은 빼고)."""
+    fields = set(fields or [])
+    return [i['key'] for i in plan['items'] if i['kind'] == 'set' and not i.get('auto')
+            and i['field'] in fields and not i.get('kept')]
 
 
 def proposals(plan: dict) -> list[dict]:
@@ -446,6 +480,8 @@ def apply_sync(plan: dict, keys) -> dict:
                     setattr(p, it['field'], it['new'])
                     skip.pop(it['field'], None)
                     changed_fields.setdefault(p.id, []).append(ALL_FIELDS[it['field']])
+                elif it.get('protected'):  # 덮어쓰지 않는 항목 — 사람별 '유지'로 따로 기억하지 않는다
+                    continue
                 else:
                     skip[it['field']] = it['new']
                     kept.append(f"{p.name} {ALL_FIELDS[it['field']]}")
