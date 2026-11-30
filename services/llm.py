@@ -7,7 +7,8 @@ Researcher-board 와 같은 .env 를 그대로 쓸 수 있도록 LLM_* 가 없�
   LLM_MODEL     (또는 LLM2_MODEL)    예: thinkingcap
   LLM_API_KEY   선택. 있으면 Authorization: Bearer 로 보냄
   LLM_TIMEOUT   초, 기본 300
-  LLM_MAX_TOKENS 기본 4000 (추론형 모델은 사고 과정에도 토큰을 쓰므로 넉넉히)
+  LLM_MAX_TOKENS 기본 max — 상한을 보내지 않아 서버가 남은 컨텍스트만큼 쓰게 한다(vLLM).
+                 숫자를 적으면 그만큼으로 제한 (그 값이 서버 한도를 넘어 거절되면 상한 없이 한 번 더 보낸다)
 """
 import contextvars
 import json
@@ -38,6 +39,7 @@ def is_configured() -> bool:
 # 온도를 올려 같은 답을 되풀이하지 않게 한다. 부르는 쪽 함수(일정·부재·업무·요약…)는 손대지 않아도 된다.
 
 _retry = contextvars.ContextVar('llm_retry', default=None)
+_truncated = contextvars.ContextVar('llm_truncated', default=False)  # 마지막 답이 길이 한도에서 잘렸는지
 RETRY_TEMPERATURE = 0.6
 MAX_PREVIOUS_CHARS = 3000
 
@@ -93,27 +95,56 @@ def chat(system: str, user: str, temperature: float = 0.2) -> str:
         'model': _env('MODEL'),
         'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}],
         'temperature': temperature,
-        'max_tokens': int(_env('MAX_TOKENS', '4000')),
     }
-    try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=float(_env('TIMEOUT', '300')))
-    except requests.exceptions.ConnectionError as e:
-        raise LLMError(f'LLM 서버에 연결할 수 없습니다 ({url}).') from e
-    except requests.exceptions.Timeout as e:
-        raise LLMError('LLM 응답 시간 초과.') from e
+    limit = max_tokens()
+    if limit:
+        payload['max_tokens'] = limit
+    resp = _post(url, payload, headers)
+    if resp.status_code == 400 and 'max_tokens' in payload and _too_long(resp.text):
+        payload.pop('max_tokens')  # 적어 둔 상한이 서버 컨텍스트를 넘으면 상한 없이 (서버가 남은 만큼 쓴다)
+        resp = _post(url, payload, headers)
     if resp.status_code != 200:
         raise LLMError(f'LLM HTTP {resp.status_code}: {resp.text[:300]}')
     try:
-        message = resp.json()['choices'][0].get('message', {})
-    except (ValueError, KeyError, IndexError) as e:
+        choice = resp.json()['choices'][0]
+        message = choice.get('message', {})
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise LLMError(f'LLM 응답 형식 오류: {resp.text[:300]}') from e
+    _truncated.set(choice.get('finish_reason') == 'length')
     # 추론형 모델은 content 를 비우고 reasoning_content 에만 답을 담기도 한다
     content = message.get('content') or message.get('reasoning_content') or ''
     # <think>…</think> 사고 과정은 버린다
     content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
     if not content:
-        raise LLMError('LLM 응답이 비어 있습니다 (LLM_MAX_TOKENS 를 늘려 보세요).')
+        raise LLMError('LLM 응답이 비어 있습니다' + (' — 답이 길이 한도에서 잘렸습니다 (LLM_MAX_TOKENS 를 늘리거나 max 로).'
+                                              if _truncated.get() else '.'))
     return content
+
+
+def max_tokens() -> int | None:
+    """보낼 max_tokens. 'max'·0·빈 값이면 None (보내지 않음 → 서버가 남은 컨텍스트만큼)."""
+    raw = _env('MAX_TOKENS', 'max').lower()
+    try:
+        n = int(raw)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+_TOO_LONG = re.compile(r'max_tokens|maximum context length|context length|max_model_len|too large', re.I)
+
+
+def _too_long(text: str) -> bool:
+    return bool(_TOO_LONG.search(text or ''))
+
+
+def _post(url: str, payload: dict, headers: dict):
+    try:
+        return requests.post(url, json=payload, headers=headers, timeout=float(_env('TIMEOUT', '300')))
+    except requests.exceptions.ConnectionError as e:
+        raise LLMError(f'LLM 서버에 연결할 수 없습니다 ({url}).') from e
+    except requests.exceptions.Timeout as e:
+        raise LLMError('LLM 응답 시간 초과 (LLM_TIMEOUT 초).') from e
 
 
 def _canonical(words: list[str]) -> list[str]:
@@ -128,11 +159,15 @@ def _extract_json(text: str) -> dict:
     text = re.sub(r'```(?:json)?', '', text)
     m = re.search(r'\{[\s\S]*\}', text)
     if not m:
-        raise LLMError(f'LLM 응답에서 JSON 을 찾지 못했습니다: {text[:200]}')
+        raise LLMError(f'LLM 응답에서 JSON 을 찾지 못했습니다{_cut_note()}: {text[:200]}')
     try:
         return json.loads(m.group(0))
     except ValueError as e:
-        raise LLMError(f'LLM 응답 JSON 파싱 실패: {m.group(0)[:200]}') from e
+        raise LLMError(f'LLM 응답 JSON 파싱 실패{_cut_note()}: {m.group(0)[:200]}') from e
+
+
+def _cut_note() -> str:
+    return ' (답이 길이 한도에서 잘림 — LLM_MAX_TOKENS 를 늘리거나 max 로)' if _truncated.get() else ''
 
 
 ANALYZE_SYSTEM = """너는 업무 기록을 정리하는 비서다. 사용자가 받아 적은 원문(회의 메모, 상사·동료 피드백, 구술 받아쓰기, 메신저 대화 등)을 읽고 나중에 검색하기 좋게 정리한다.
