@@ -259,6 +259,14 @@ def _plan_layout():
     """제안 창 내용 — 체크 목록은 콜백 State 로 읽으므로 처음부터 자리를 만들어 둔다."""
     return [
         html.Div(id='ps-head', className='mb-3'),
+        html.Div([
+            html.Div([html.Span('덮어쓸 항목', className='fw-semibold me-2'),
+                      html.Span('체크를 풀면 그 항목은 모든 임원에게서 덮어쓰지 않습니다 (빈 칸 채우기는 그대로). '
+                                '반영하면 이 설정을 기억해 다음 불러오기의 기본값이 됩니다.', className='small text-muted')],
+                     className='mb-1'),
+            dbc.Checklist(id='ps-fields', inline=True, value=[], className='ms-2 small',
+                          options=[{'label': v, 'value': k} for k, v in people_sync.ALL_FIELDS.items()]),
+        ], className='mb-3 p-2 border rounded'),
         *[html.Div([
             html.Div([html.Span(id=f'ps-title-{kind}', className='fw-semibold me-2'),
                       html.Span(_PLAN_HINTS[kind], className='small text-muted')], className='mb-1'),
@@ -288,13 +296,14 @@ def _plan_view(plan: dict) -> list:
     missing = plan['missing']
     out += [['People in SAIT 최신 인원에 없는 임원(퇴임·이동?): ', ', '.join(missing),
              ' — 더 추적하지 않으려면 임원 화면에서 "추적 중지"'] if missing else '', bool(missing)]
+    out.append(sorted(set(people_sync.ALL_FIELDS) - people_sync.protected_fields()))  # 덮어쓸 항목
     return out
 
 
 _PLAN_OUTPUTS = [Output('ps-head', 'children')] + [
     o for kind, _ in _PLAN_KINDS for o in (Output(f'ps-group-{kind}', 'style'), Output(f'ps-title-{kind}', 'children'),
                                            Output(f'ps-{kind}', 'options'), Output(f'ps-{kind}', 'value'))
-] + [Output('ps-missing', 'children'), Output('ps-missing', 'is_open')]
+] + [Output('ps-missing', 'children'), Output('ps-missing', 'is_open'), Output('ps-fields', 'value')]
 
 
 @callback(Output('ps-modal', 'is_open'), Output('ps-plan', 'data'), Output('ps-apply', 'disabled'), *_PLAN_OUTPUTS,
@@ -302,7 +311,7 @@ _PLAN_OUTPUTS = [Output('ps-head', 'children')] + [
           Output('pl-refresh', 'data', allow_duplicate=True),
           Input('pl-sync', 'n_clicks'), Input('ps-cancel', 'n_clicks'), Input('ps-apply', 'n_clicks'),
           State('ps-plan', 'data'), *[State(f'ps-{kind}', 'value') for kind, _ in _PLAN_KINDS],
-          State('pl-refresh', 'data'), prevent_initial_call=True)
+          State('ps-fields', 'value'), State('pl-refresh', 'data'), prevent_initial_call=True)
 def sync_from_people_in_sait(n_sync, _c, n_apply, plan, *chosen_and_n):
     nu = no_update
     keep = (nu,) * len(_PLAN_OUTPUTS)
@@ -319,8 +328,9 @@ def sync_from_people_in_sait(n_sync, _c, n_apply, plan, *chosen_and_n):
         return (True, plan, not (plan['items'] or plan['career_new']), *_plan_view(plan), nu, False, nu, nu)
     if trig != 'ps-apply' or not plan:
         return (nu,) * 3 + keep + (nu,) * 4
-    *chosen, n = chosen_and_n
+    *chosen, fields, n = chosen_and_n
     try:
+        people_sync.set_protected_fields(set(people_sync.ALL_FIELDS) - set(fields or []))  # 다음 불러오기의 기본값
         r = people_sync.apply_sync(plan, [k for v in chosen for k in (v or [])])
     except people_sync.SyncError as e:
         return (nu,) * 3 + keep + (str(e), True, 'danger', nu)
@@ -465,3 +475,12 @@ def manage_view(_s, _d, name, cols, shared, view_id, n):
 @callback(Output('pn-sid', 'value'), Input('pn-open', 'n_clicks'), prevent_initial_call=True)
 def clear_new_sid(_):
     return ''
+
+
+@callback(Output('ps-set', 'value', allow_duplicate=True), Input('ps-fields', 'value'), State('ps-plan', 'data'),
+          prevent_initial_call=True)
+def choose_fields(fields, plan):
+    """'덮어쓸 항목'을 바꾸면 그 항목의 정보 변경 제안을 한꺼번에 고르거나 푼다 (사람별로 다시 고칠 수 있다)."""
+    if not plan or ctx.triggered_id != 'ps-fields':
+        return no_update
+    return people_sync.set_keys_for(plan, fields)
