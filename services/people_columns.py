@@ -176,7 +176,8 @@ EDITABLE_BASE = ('position', 'org', 'assignment', 'aliases', 'note')
 
 
 def editable(key: str) -> bool:
-    return key in EDITABLE_BASE or key.startswith(('attr:', 'eval:'))
+    """사번(source_id)은 비어 있는 사람만 채울 수 있다 — 칸은 열어 두고 저장할 때 이미 있는 사번은 건드리지 않는다."""
+    return key in EDITABLE_BASE or key == 'source_id' or key.startswith(('attr:', 'eval:'))
 
 
 def _norm(v) -> str:
@@ -196,10 +197,12 @@ def save_edits(rows: list[dict], keys: list[str], by: str = '') -> dict:
     for p in people:
         row, now = by_id[p['id']], current[p['id']]
         diffs = [(k, _norm(now.get(k)), _norm(row.get(k))) for k in keys if k in row
-                 and _norm(row.get(k)) != _norm(now.get(k))]
+                 and _norm(row.get(k)) != _norm(now.get(k))
+                 and not (k == 'source_id' and _norm(now.get(k)))]  # 이미 있는 사번은 바꾸지 않는다
         if not diffs:
             continue
-        base = {k: new for k, _, new in diffs if k in EDITABLE_BASE}
+        base = {k: new for k, _, new in diffs if k in EDITABLE_BASE or (k == 'source_id' and new)}
+        diffs = [d for d in diffs if d[0] != 'source_id' or d[2]]
         if base:
             store.update_person(p['id'], **base)
         with db.transaction() as s:

@@ -95,7 +95,7 @@ def test_save_edits_changes_only_editable_cells_and_logs():
     logs = [h for h in store.search_history('', person_id=a['id'], include_auto=True) if h['title'] == '임원 정보 수정']
     assert len(logs) == 1 and '소속: AI센터 → AI연구소' in logs[0]['content'] and '겸직: 데이터팀장 → (없음)' in logs[0]['content']
     assert people_columns.save_edits(list(by.values()), keys, '담당자') == {'people': 0, 'cells': 0}  # 다시 저장 — 바뀐 것 없음
-    assert not people_columns.editable('source_id') and not people_columns.editable('age')
+    assert people_columns.editable('source_id') and not people_columns.editable('age')  # 사번은 빈 칸만 채움
     assert people_columns.editable('attr:겸직') and people_columns.editable('eval:2025:25MBO')
 
 
@@ -147,3 +147,46 @@ def test_people_page_view_callbacks(monkeypatch):
     monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='pl-view-del'))
     assert page.manage_view(None, 1, '', [], False, vid, 1)[1] == page.DEFAULT_VIEW
     assert page.view_options(2, 0) == [{'label': '기본 보기 (기본 열만)', 'value': page.DEFAULT_VIEW}]
+
+
+def test_fill_missing_employee_id():
+    a, b = _seed()  # 김상무: 사번 있음, 이전무: 사번 없음
+    keys = people_columns.DEFAULT
+    rows = {p['name']: {'id': p['id'], **r} for p, r in zip(
+        people_columns.list_people('', True), people_columns.values(people_columns.list_people('', True), keys))}
+    rows['이전무']['source_id'] = '4567'
+    rows['김상무']['source_id'] = '11111111'  # 이미 있는 사번은 바꾸지 않는다
+    res = people_columns.save_edits(list(rows.values()), keys, '담당자')
+    assert res == {'people': 1, 'cells': 1}
+    assert store.get_person(b['id'])['source_id'] == '00004567'  # 8자리로 맞춤
+    assert store.get_person(a['id'])['source_id'] == '00012345'
+    log = [h for h in store.search_history('', person_id=b['id'], include_auto=True) if h['title'] == '임원 정보 수정']
+    assert '사번: (없음) → 4567' in log[0]['content']
+    c = store.create_person('박상무')
+    with pytest.raises(ValueError, match='이미 이전무'):
+        store.update_person(c['id'], source_id='00004567')  # 같은 사번이 다른 사람에게 있으면
+
+
+def test_person_forms_fill_sid(monkeypatch):
+    from types import SimpleNamespace
+    import app  # noqa: F401
+    from pages import people as plist, person as pdetail
+    _, b = _seed()
+    # 임원 화면 수정 창 — 사번이 없으면 열려 있고, 저장하면 채워진다
+    monkeypatch.setattr(pdetail, 'ctx', SimpleNamespace(triggered_id='pe-open', triggered=[{'value': 1}]))
+    assert pdetail.show_sid(1, b['id'])[:2] == ('', False)
+    monkeypatch.setattr(pdetail, 'ctx', SimpleNamespace(triggered_id='pe-save', triggered=[{'value': 1}]))
+    monkeypatch.setattr(pdetail.auth, 'current_name', lambda: '담당자')
+    out = pdetail.edit_person(None, None, 1, None, None, b['id'], '이전무', '전무', '경영지원', '', '', '', '77777777', 0)
+    assert out[0] is False and store.get_person(b['id'])['source_id'] == '77777777'
+    monkeypatch.setattr(pdetail, 'ctx', SimpleNamespace(triggered_id='pe-open', triggered=[{'value': 1}]))
+    assert pdetail.show_sid(1, b['id'])[:2] == ('77777777', True)  # 채운 뒤에는 잠김
+    # 임원 추가 창 — 사번과 함께
+    monkeypatch.setattr(plist, 'ctx', SimpleNamespace(triggered_id='pn-save'))
+    out = plist.add_person(None, None, 1, '최상무', '상무', '', '', '', '2468')
+    new = [p for p in store.list_people(role='all', include_inactive=True) if p['name'] == '최상무'][0]
+    assert new['source_id'] == '00002468'
+    # 목록에 사번 없는 사람 수
+    store.create_person('사번없음')
+    count = plist.render('', True, 0, 0, [])[1]
+    assert '사번 없음 1명' in str(count)

@@ -287,8 +287,9 @@ def poll_ai(_, pid, pending, n):
           Input('pe-delete', 'n_clicks'), Input('pp-toggle-active', 'n_clicks'),
           State('pp-id', 'data'), State('pe-name', 'value'), State('pe-position', 'value'), State('pe-org', 'value'),
           State('pe-aliases', 'value'), State('pe-note', 'value'), State('pe-assignment', 'value'),
+          State('pe-sid', 'value'),
           State('pp-refresh', 'data'), prevent_initial_call=True)
-def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases, note, assignment, n):
+def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases, note, assignment, sid, n):
     nu = no_update
     trig = ctx.triggered_id
     if trig is None or (trig in ('pe-open', 'pp-toggle-active') and not ctx.triggered[0]['value']):
@@ -314,7 +315,8 @@ def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases,
                 store.delete_person(pid)
             return (False,) + (nu,) * 5 + ('', False, nu, '/leaders' if p['role'] == 'leader' else '/people', nu)
         store.update_person(pid, name=name, position=position or '', org=org or '', aliases=aliases or '',
-                            note=note or '', assignment=assignment or '')
+                            note=note or '', assignment=assignment or '',
+                            **({'source_id': sid} if (sid or '').strip() and not p['source_id'] else {}))
     except ValueError as e:
         return (True,) + (nu,) * 5 + (str(e), True, nu, nu, nu)
     return (False,) + (nu,) * 5 + ('', False, (n or 0) + 1, nu, nu)
@@ -417,3 +419,16 @@ def edit_evaluations(_o, _c, _s, _a, rows, pid, n):
         profile.save_evaluations(pid, rows or [])
         return False, nu, nu, '', False, (n or 0) + 1
     return (nu,) * 6
+
+
+@callback(Output('pe-sid', 'value'), Output('pe-sid', 'disabled'), Output('pe-sid-hint', 'children'),
+          Input('pe-open', 'n_clicks'), State('pp-id', 'data'), prevent_initial_call=True)
+def show_sid(n, pid):
+    """사번 — 비어 있으면 채울 수 있고, 있으면 잠근다 (People in SAIT 불러오기가 이 사번으로 잇기 때문)."""
+    p = store.get_person(pid) if n else None
+    if p is None:
+        return no_update, no_update, no_update
+    if p['source_id']:
+        return p['source_id'], True, 'People in SAIT 와 연결된 사번입니다 (바꿀 수 없음).'
+    return '', False, ('사번을 넣으면 "People in SAIT에서 불러오기"가 이 사번으로 직위·소속·입사일 등을 채웁니다. '
+                       '비어 있을 때만 넣을 수 있습니다.')
