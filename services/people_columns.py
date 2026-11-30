@@ -232,3 +232,57 @@ def save_edits(rows: list[dict], keys: list[str], by: str = '') -> dict:
         n_people += 1
         n_cells += len(diffs)
     return {'people': n_people, 'cells': n_cells}
+
+
+# ── 저장한 보기 (열 조합에 이름을 붙여 두고 다시 쓰기) ───────────────
+
+def _view_dict(v) -> dict:
+    import json
+    try:
+        cols = json.loads(v.columns or '[]')
+    except ValueError:
+        cols = []
+    return {'id': v.id, 'name': v.name, 'columns': [c for c in cols if isinstance(c, str)], 'owner_id': v.owner_id or '',
+            'owner_name': v.owner_name or '', 'shared': bool(v.shared)}
+
+
+def list_views(user_id: str) -> list[dict]:
+    """내가 만든 보기 + 모두에게 공유된 보기 (이름 순)."""
+    from sqlalchemy import or_
+    from services.db import PeopleView
+    with db.SessionLocal() as s:
+        rows = s.scalars(select(PeopleView).where(or_(PeopleView.owner_id == (user_id or ''), PeopleView.shared.is_(True)))
+                         .order_by(PeopleView.name, PeopleView.id))
+        return [_view_dict(v) for v in rows]
+
+
+def save_view(name: str, columns: list[str], user_id: str, user_name: str = '', shared: bool = False) -> dict:
+    """현재 열로 보기 저장 — 내가 만든 같은 이름의 보기가 있으면 덮어쓴다."""
+    import json
+    from services.db import PeopleView
+    name = (name or '').strip()[:100]
+    if not name:
+        raise ValueError('보기 이름을 적으세요.')
+    cols = list(dict.fromkeys(c for c in columns or [] if isinstance(c, str) and c not in DEFAULT))
+    if not cols:
+        raise ValueError('추가한 열이 없습니다 — 열을 고른 뒤 저장하세요.')
+    with db.transaction() as s:
+        v = s.scalar(select(PeopleView).where(PeopleView.owner_id == (user_id or ''), PeopleView.name == name))
+        if v is None:
+            v = PeopleView(name=name, owner_id=user_id or '', owner_name=user_name or '')
+            s.add(v)
+        v.columns, v.shared = json.dumps(cols, ensure_ascii=False), bool(shared)
+        s.flush()
+        return _view_dict(v)
+
+
+def delete_view(view_id: int, user_id: str) -> None:
+    """내가 만든 보기만 지울 수 있다."""
+    from services.db import PeopleView
+    with db.transaction() as s:
+        v = s.get(PeopleView, int(view_id))
+        if v is None:
+            return
+        if (v.owner_id or '') != (user_id or ''):
+            raise ValueError('다른 사람이 만든 보기는 지울 수 없습니다.')
+        s.delete(v)

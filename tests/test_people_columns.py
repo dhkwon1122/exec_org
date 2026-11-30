@@ -107,3 +107,43 @@ def test_edit_log_does_not_count_as_a_record():
     people_columns.save_edits([row], keys)
     listed = [x for x in people_columns.list_people('', True) if x['id'] == a['id']][0]
     assert listed['count'] == 0 and listed['org'] == '새 소속'
+
+
+def test_saved_views_private_shared_and_delete():
+    v = people_columns.save_view('평가 보기', ['name', 'eval:2025:25MBO', 'attr:겸직', 'eval:2025:25MBO'], 'kim', '김철수')
+    assert v['columns'] == ['eval:2025:25MBO', 'attr:겸직'] and not v['shared']  # 기본 열·중복은 빼고
+    assert [x['name'] for x in people_columns.list_views('kim')] == ['평가 보기']
+    assert people_columns.list_views('park') == []  # 나만 보는 보기
+    v2 = people_columns.save_view('평가 보기', ['highlights'], 'kim', '김철수', shared=True)  # 같은 이름 → 덮어씀
+    assert v2['id'] == v['id'] and v2['columns'] == ['highlights']
+    assert [x['owner_name'] for x in people_columns.list_views('park')] == ['김철수']  # 공유하면 다른 사람도 봄
+    with pytest.raises(ValueError, match='다른 사람'):
+        people_columns.delete_view(v['id'], 'park')
+    with pytest.raises(ValueError):
+        people_columns.save_view(' ', ['attr:겸직'], 'kim')
+    with pytest.raises(ValueError, match='추가한 열'):
+        people_columns.save_view('빈 보기', ['name'], 'kim')
+    people_columns.delete_view(v['id'], 'kim')
+    assert people_columns.list_views('kim') == []
+
+
+def test_people_page_view_callbacks(monkeypatch):
+    from types import SimpleNamespace
+    import app  # noqa: F401
+    from pages import people as page
+    from services import auth
+    monkeypatch.setattr(auth, 'current_user', lambda: {'user_id': 'kim', 'name': '김철수'})
+    monkeypatch.setattr(auth, 'current_name', lambda: '김철수')
+    monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='pl-view-save'))
+    n, vid, msg, _, color = page.manage_view(1, None, '평가 보기', ['attr:겸직'], True, '', 0)
+    assert n == 1 and color == 'success' and vid
+    opts = page.view_options(1, 0)
+    assert opts[0]['value'] == page.DEFAULT_VIEW and opts[1]['label'] == '평가 보기 (1열 · 공유)'
+    monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='pl-view'))
+    assert page.apply_view(vid) == (['attr:겸직'], '평가 보기', True)
+    assert page.apply_view(page.DEFAULT_VIEW) == ([], '', False)  # 기본 보기를 고르면 기본 열만
+    monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id=None))
+    assert page.apply_view(page.DEFAULT_VIEW) == (page.no_update,) * 3  # 처음 열 때는 마지막 열을 그대로
+    monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='pl-view-del'))
+    assert page.manage_view(None, 1, '', [], False, vid, 1)[1] == page.DEFAULT_VIEW
+    assert page.view_options(2, 0) == [{'label': '기본 보기 (기본 열만)', 'value': page.DEFAULT_VIEW}]

@@ -146,6 +146,19 @@ class HistoryBookmark(Base):
     created_at = Column(DateTime, default=_now)
 
 
+class PeopleView(Base):
+    """임원 목록의 저장한 보기 — 이름 + 보일 열(JSON 목록). 만든 사람만 보거나(shared=False) 모두에게 공유."""
+    __tablename__ = 'people_views'
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
+    columns = Column(Text, default='[]')
+    owner_id = Column(String(100), default='', index=True)
+    owner_name = Column(String(100), default='')
+    shared = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=_now)
+    updated_at = Column(DateTime, default=_now, onupdate=_now)
+
+
 class UserDraft(Base):
     __tablename__ = 'user_drafts'
     user_id = Column(String(100), primary_key=True)
