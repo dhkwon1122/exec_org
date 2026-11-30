@@ -167,3 +167,68 @@ def all_keys() -> list[str]:
 def list_people(q: str = '', show_all: bool = False) -> list[dict]:
     """임원 목록 화면과 같은 사람들 (검색어·재직만/전체)."""
     return store.list_people(q or '', include_inactive=True, employed_only=not show_all, order='rank')
+
+
+# ── 표에서 바로 고치기 ──────────────────────────────────────────────
+# People in SAIT 에서 불러오는 칸(사번·재직상태·입사일·승격일·출생연도)과 계산값(나이·연차·근속)은 고치지 않는다 —
+# 다음 불러오기 때 덮어써지기 때문. 고칠 수 있는 칸: 아래 기본 칸 + 추가 항목 + 평가 등급.
+EDITABLE_BASE = ('position', 'org', 'assignment', 'aliases', 'note')
+
+
+def editable(key: str) -> bool:
+    return key in EDITABLE_BASE or key.startswith(('attr:', 'eval:'))
+
+
+def _norm(v) -> str:
+    return str('' if v is None else v).strip()
+
+
+def save_edits(rows: list[dict], keys: list[str], by: str = '') -> dict:
+    """표에서 고친 행들 [{'id': 임원 id, 열쇠: 값}] → 지금 DB 값과 다른 칸만 반영. 임원마다 바뀐 내용을
+    임원 기록(상태변경 — 기본 목록에는 안 보임)에 남긴다. → {'people': 바뀐 사람 수, 'cells': 바뀐 칸 수}"""
+    from services import profile
+    from services.db import PersonEvaluation
+    keys = [k for k in keys if editable(k)]
+    by_id = {int(r['id']): r for r in rows or [] if str(r.get('id') or '').isdigit()}
+    people = [p for p in (store.get_person(i) for i in by_id) if p]
+    current = dict(zip([p['id'] for p in people], values(people, keys)))
+    n_people = n_cells = 0
+    for p in people:
+        row, now = by_id[p['id']], current[p['id']]
+        diffs = [(k, _norm(now.get(k)), _norm(row.get(k))) for k in keys if k in row
+                 and _norm(row.get(k)) != _norm(now.get(k))]
+        if not diffs:
+            continue
+        base = {k: new for k, _, new in diffs if k in EDITABLE_BASE}
+        if base:
+            store.update_person(p['id'], **base)
+        with db.transaction() as s:
+            for k, _, new in diffs:
+                if k.startswith('attr:'):
+                    name = k[5:]
+                    if new:
+                        profile.upsert_attribute(s, p['id'], name, new)
+                    else:
+                        for a in s.scalars(select(PersonAttribute).where(PersonAttribute.person_id == p['id'],
+                                                                         PersonAttribute.name == name)):
+                            s.delete(a)
+                elif k.startswith('eval:'):
+                    _, y, kind = k.split(':', 2)
+                    if not y.isdigit():
+                        continue
+                    if new:
+                        profile.upsert_evaluation(s, p['id'], int(y), kind, new[:50])
+                    else:  # 등급을 지우면 메모가 없을 때만 평가 줄을 지운다
+                        for e in s.scalars(select(PersonEvaluation).where(
+                                PersonEvaluation.person_id == p['id'], PersonEvaluation.year == int(y),
+                                PersonEvaluation.kind == kind)):
+                            if e.note:
+                                e.grade = ''
+                            else:
+                                s.delete(e)
+        lines = [f"{label(k)}: {old or '(없음)'} → {new or '(없음)'}" for k, old, new in diffs]
+        store.add_history(None, '임원 목록 표에서 수정\n' + '\n'.join(lines), '상태변경', author=by,
+                          person_ids=[p['id']], title='임원 정보 수정')
+        n_people += 1
+        n_cells += len(diffs)
+    return {'people': n_people, 'cells': n_cells}

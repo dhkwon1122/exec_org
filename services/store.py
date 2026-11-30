@@ -1572,6 +1572,7 @@ def list_people(query: str = '', include_inactive: bool = False, employed_only: 
         stats = (select(HistoryPerson.person_id, func.count().label('n'),
                         func.max(HistoryEntry.occurred_at).label('last'))
                  .join(HistoryEntry, HistoryEntry.id == HistoryPerson.history_id)
+                 .where(HistoryEntry.entry_type.notin_(AUTO_ENTRY_TYPES))  # 정보 수정 같은 자동 기록은 세지 않음
                  .group_by(HistoryPerson.person_id).subquery())
         stmt = select(Person, stats.c.n, stats.c.last).outerjoin(stats, stats.c.person_id == Person.id)
         if not include_inactive:

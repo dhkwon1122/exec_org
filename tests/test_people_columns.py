@@ -69,3 +69,41 @@ def test_people_page_shows_chosen_columns_and_exports():
     assert '겸직' in text and '데이터팀장' in text and '2025 25MBO' in text
     sent = page.export(1, '', True, ['attr:겸직'], False)
     assert sent['filename'].endswith('임원 현황.xlsx') and sent['base64']
+
+
+def test_save_edits_changes_only_editable_cells_and_logs():
+    from services.db import PersonEvaluation
+    a, b = _seed()
+    keys = people_columns.DEFAULT + ['assignment', 'aliases', 'attr:겸직', 'eval:2025:25MBO', 'eval:2024:종합평가']
+    people = people_columns.list_people('', show_all=True)
+    rows = [{'id': p['id'], **r} for p, r in zip(people, people_columns.values(people, keys))]
+    by = {r['name']: r for r in rows}
+    by['김상무'].update({'org': 'AI연구소', 'attr:겸직': '', 'eval:2025:25MBO': 'A', 'aliases': '김상, 김AI',
+                       'source_id': '99999999', 'age': 99})  # 사번·나이는 고칠 수 없는 칸 — 무시
+    by['이전무'].update({'assignment': '경영지원실장', 'eval:2024:종합평가': '', 'eval:2025:25MBO': 'B+'})
+    res = people_columns.save_edits(list(by.values()), keys, '담당자')
+    assert res == {'people': 2, 'cells': 7}
+    ka, kb = store.get_person(a['id']), store.get_person(b['id'])
+    assert ka['org'] == 'AI연구소' and ka['aliases'] == ['김상', '김AI'] and ka['source_id'] == '00012345'
+    assert kb['assignment'] == '경영지원실장'
+    vals = {p['name']: r for p, r in zip(people_columns.list_people('', True),
+                                        people_columns.values(people_columns.list_people('', True), keys))}
+    assert vals['김상무']['attr:겸직'] == '' and vals['김상무']['eval:2025:25MBO'] == 'A'
+    assert vals['이전무']['eval:2025:25MBO'] == 'B+' and vals['이전무']['eval:2024:종합평가'] == ''
+    with db.SessionLocal() as s:
+        assert s.query(PersonEvaluation).filter_by(person_id=b['id'], year=2024).count() == 0  # 등급을 지우면 줄도
+    logs = [h for h in store.search_history('', person_id=a['id'], include_auto=True) if h['title'] == '임원 정보 수정']
+    assert len(logs) == 1 and '소속: AI센터 → AI연구소' in logs[0]['content'] and '겸직: 데이터팀장 → (없음)' in logs[0]['content']
+    assert people_columns.save_edits(list(by.values()), keys, '담당자') == {'people': 0, 'cells': 0}  # 다시 저장 — 바뀐 것 없음
+    assert not people_columns.editable('source_id') and not people_columns.editable('age')
+    assert people_columns.editable('attr:겸직') and people_columns.editable('eval:2025:25MBO')
+
+
+def test_edit_log_does_not_count_as_a_record():
+    a, _ = _seed()
+    keys = people_columns.DEFAULT
+    p = store.get_person(a['id'])
+    row = {'id': a['id'], **people_columns.values([p], keys)[0], 'org': '새 소속'}
+    people_columns.save_edits([row], keys)
+    listed = [x for x in people_columns.list_people('', True) if x['id'] == a['id']][0]
+    assert listed['count'] == 0 and listed['org'] == '새 소속'

@@ -1,7 +1,7 @@
 """임원 목록 — 최근에 기록된 임원이 위로. 오른쪽은 최근 동향."""
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, callback, ctx, dcc, html, no_update
+from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import ui
 from services import people_columns, people_sync, store
@@ -67,7 +67,10 @@ def layout(**_):
         ], className='g-2 mb-2'),
         dbc.Row([
             dbc.Col(dcc.Dropdown(id='pl-cols', multi=True, persistence=True, persistence_type='local',
-                                 placeholder='열 추가 — 엑셀로 올린 항목·평가·주요 이력·보직·메모 등'), md=7),
+                                 placeholder='열 추가 — 엑셀로 올린 항목·평가·주요 이력·보직·메모 등'), md=5),
+            dbc.Col(dbc.Button([html.I(className='bi bi-pencil-square me-1'), '표에서 수정'], id='pl-edit-btn',
+                               color='secondary', outline=True, className='w-100',
+                               title='CL·소속·보직·별칭·메모·추가 항목·평가 등급을 표에서 바로 고칩니다'), md=2),
             dbc.Col(dbc.Checkbox(id='pl-export-all', value=False, label='모든 항목 + 평가·주요 이력 시트',
                                  className='small'), md=3, className='d-flex align-items-center'),
             dbc.Col(dbc.Button([html.I(className='bi bi-file-earmark-arrow-down me-1'), '엑셀 내보내기'], id='pl-export',
@@ -77,6 +80,25 @@ def layout(**_):
         dcc.Download(id='pl-download'),
         dcc.Loading(dbc.Alert(id='pl-sync-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
         html.Div(id='pl-count', className='small text-muted mb-1'),
+        dcc.Store(id='pl-editing', data=False),
+        html.Div(id='pl-edit-box', style={'display': 'none'}, className='mb-4', children=[
+            html.Div(['칸을 눌러 고친 뒤 ', html.B('저장'), '을 누르세요. 회색 칸(사번·재직상태·입사일 등 People in SAIT 에서 '
+                      '불러오는 칸과 나이·연차·근속 같은 계산값)은 고칠 수 없습니다. 바꾼 내용은 임원 기록에 남습니다.'],
+                     className='small text-muted mb-2'),
+            dash_table.DataTable(id='pl-edit-table', data=[], columns=[], editable=True, page_action='none',
+                                 style_table={'overflowX': 'auto', 'maxHeight': '70vh', 'overflowY': 'auto'},
+                                 fixed_rows={'headers': True},
+                                 style_cell={'textAlign': 'left', 'fontSize': '0.82rem', 'fontFamily': 'inherit',
+                                             'whiteSpace': 'pre-wrap', 'height': 'auto', 'minWidth': '90px',
+                                             'maxWidth': '320px'},
+                                 style_header={'fontWeight': 600}),
+            html.Div([
+                dbc.Button([html.I(className='bi bi-check2 me-1'), '저장'], id='pl-edit-save', color='primary',
+                           className='me-2'),
+                dbc.Button('수정 마치기', id='pl-edit-done', color='secondary', outline=True),
+            ], className='mt-2'),
+            dbc.Alert(id='pl-edit-msg', is_open=False, className='small py-2 mt-2 mb-0'),
+        ]),
         html.Div(id='pl-list', className='mb-4'),
         html.H6('최근 임원 동향', className='text-muted'),
         html.Div(id='pl-recent'),
@@ -300,3 +322,50 @@ def export(n, q, show_all, cols, everything):
         people_columns.DEFAULT + [k for k in cols or [] if k not in people_columns.DEFAULT]
     return dcc.send_bytes(people_columns.export_xlsx(people, keys, detail_sheets=bool(everything)),
                           people_columns.export_filename())
+
+
+# ── 표에서 바로 고치기 ──────────────────────────────────────────────
+
+@callback(Output('pl-editing', 'data'), Output('pl-edit-btn', 'disabled'),
+          Input('pl-edit-btn', 'n_clicks'), Input('pl-edit-done', 'n_clicks'), prevent_initial_call=True)
+def toggle_edit(_open, _done):
+    on = ctx.triggered_id == 'pl-edit-btn'
+    return on, on
+
+
+def _edit_keys(cols):
+    return people_columns.DEFAULT + [k for k in cols or [] if k not in people_columns.DEFAULT]
+
+
+@callback(Output('pl-edit-box', 'style'), Output('pl-list', 'style'), Output('pl-edit-table', 'data'),
+          Output('pl-edit-table', 'columns'), Output('pl-edit-table', 'style_data_conditional'),
+          Input('pl-editing', 'data'), Input('pl-q', 'value'), Input('pl-all', 'data'), Input('pl-cols', 'value'),
+          Input('pl-refresh', 'data'))
+def render_edit(editing, q, show_all, cols, _):
+    if not editing:
+        return {'display': 'none'}, {}, no_update, no_update, no_update
+    people = people_columns.list_people(q, show_all)
+    keys = _edit_keys(cols)
+    data = [{'id': p['id'], **{k: '' if v is None else v for k, v in row.items()}}
+            for p, row in zip(people, people_columns.values(people, keys))]
+    columns = [{'name': people_columns.label(k), 'id': k, 'editable': people_columns.editable(k)} for k in keys]
+    gray = [{'if': {'column_id': k}, 'backgroundColor': 'var(--bs-tertiary-bg)', 'color': 'var(--bs-secondary-color)'}
+            for k in keys if not people_columns.editable(k)]
+    return {}, {'display': 'none'}, data, columns, gray
+
+
+@callback(Output('pl-edit-msg', 'children'), Output('pl-edit-msg', 'is_open'), Output('pl-edit-msg', 'color'),
+          Output('pl-refresh', 'data', allow_duplicate=True),
+          Input('pl-edit-save', 'n_clicks'), State('pl-edit-table', 'data'), State('pl-cols', 'value'),
+          State('pl-refresh', 'data'), prevent_initial_call=True)
+def save_edits(n, rows, cols, r):
+    if not n:
+        return no_update, no_update, no_update, no_update
+    from services import auth
+    try:
+        res = people_columns.save_edits(rows or [], _edit_keys(cols), auth.current_name())
+    except ValueError as e:
+        return str(e), True, 'danger', no_update
+    if not res['cells']:
+        return '바뀐 칸이 없습니다.', True, 'secondary', no_update
+    return f"{res['people']}명 · {res['cells']}칸을 저장했습니다.", True, 'success', (r or 0) + 1
