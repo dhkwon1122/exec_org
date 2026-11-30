@@ -155,7 +155,7 @@ ANALYZE_USER = """기록 기준일: {today} ({weekday})
   "title": "이 기록의 주제를 한 줄로 (30자 내외)",
   "summary": "핵심 내용 2~4문장 요약. 결정 사항·요청 사항·후속 조치(누가/언제까지)가 있으면 반드시 포함",
   "keywords": ["검색용 키워드 5~10개"],
-  "todos": [{{"title": "해야 할 일 (동사로 끝나는 한 문장)", "due": "YYYY-MM-DD 또는 빈 문자열", "assignee": "담당자 이름 (여러 명이면 쉼표로) 또는 빈 문자열"}}]
+  "todos": [{{"title": "해야 할 일 (개조식 명사형 — 예: '예산안 수정본 회신', '3분기 실적 보고서 작성'. ~하기·~한다·~해야 함·~바랍니다 같은 동사형으로 끝내지 않는다)", "due": "YYYY-MM-DD 또는 빈 문자열", "assignee": "담당자 이름 (여러 명이면 쉼표로) 또는 빈 문자열"}}]
 }}
 keywords 에는 (1) 사람·조직·제품·과제·문서 같은 고유명사, (2) 핵심 주제어, (3) 원문에 그 단어가 없더라도 나중에 검색할 때 쓸 법한 동의어·상위 개념을 섞어 넣는다. 각 키워드는 짧은 명사구로.
 기록 유형이 '동향'이면 summary 는 "누가 / 무엇을(관심사·발언·움직임) / 우리에게 주는 시사점" 순으로 쓰고, 원문에 출처나 확인 정도(직접 들음·전언·추정)가 있으면 반드시 밝힌다. keywords 에는 관련 임원의 이름과 직위를 넣는다.
@@ -196,6 +196,31 @@ def analyze_record(text: str, task_title: str = '', entry_type: str = '', people
     }
 
 
+# 할 일 제목은 개조식 명사형으로 ('예산안 회신', '보고서 작성') — AI 가 동사형으로 써도 흔한 끝말은 떼어 낸다
+_VERB_ENDINGS = re.compile(
+    r'\s*(?:하기|한다|합니다|해야\s*함|해야\s*합니다|해야\s*한다|하세요|해\s*주세요|해주세요|해\s*주시기\s*바랍니다|'
+    r'하시기\s*바랍니다|바랍니다|부탁드립니다|할\s*것|하도록\s*함|하도록\s*한다|요망)\s*[.。!]*$')
+# '하다'가 붙지 않는 동사 — 업무에서 흔히 쓰는 명사로
+_NATIVE_VERBS = {'보내기': '송부', '보내': '송부', '알리기': '안내', '알려': '안내', '만들기': '작성', '정하기': '결정',
+                 '챙기기': '확인', '올리기': '상신', '받기': '수령', '모으기': '취합', '나누기': '배분', '고치기': '수정'}
+
+
+def noun_style(title: str) -> str:
+    """할 일 제목 → 개조식 명사형. '자료를 회신하기' → '자료 회신', '보고서 작성해야 함.' → '보고서 작성'."""
+    t = re.sub(r'\s+', ' ', str(title or '')).strip().rstrip('.。!').strip()
+    for _ in range(2):  # '작성해 주시기 바랍니다' 처럼 겹친 끝말
+        new = _VERB_ENDINGS.sub('', t).strip()
+        if not new or new == t:
+            break
+        t = new
+    last = t.rsplit(' ', 1)
+    if last[-1] in _NATIVE_VERBS:  # '자료 보내기' → '자료 송부'
+        t = ' '.join(last[:-1] + [_NATIVE_VERBS[last[-1]]])
+    # 목적어 조사 + 명사형 동사 ('자료를 회신' → '자료 회신')는 개조식답게 조사를 뗀다
+    t = re.sub(r'(\S)(?:을|를)\s+(\S+)$', r'\1 \2', t)
+    return t or str(title or '').strip()
+
+
 def _clean_todos(raw) -> list[dict]:
     out = []
     for t in raw if isinstance(raw, list) else []:
@@ -204,7 +229,7 @@ def _clean_todos(raw) -> list[dict]:
         if not isinstance(t, dict) or not str(t.get('title') or '').strip():
             continue
         due = str(t.get('due') or '').strip()
-        out.append({'title': str(t['title']).strip()[:300],
+        out.append({'title': noun_style(t['title'])[:300],
                     'due': due if re.match(r'^\d{4}-\d{2}-\d{2}$', due) else '',
                     'assignee': str(t.get('assignee') or '').strip()[:100]})
     return out[:10]

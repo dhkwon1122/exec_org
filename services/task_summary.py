@@ -30,7 +30,7 @@ USER = """오늘: {today}
 {{
   "overview": "지금 어디까지 왔는지 — 목적, 현재 상태, 쟁점을 2~4문장으로",
   "progress": [{{"date": "YYYY-MM-DD", "what": "주요 경과 한 줄"}}],
-  "next": ["남은 일·다음 단계 (미완료 하위 업무와 기록에서) — 짧게"],
+  "next": ["남은 일·다음 단계 (미완료 하위 업무와 기록에서) — 개조식 명사형 — 예: '예산안 수정본 회신', '3분기 실적 보고서 작성'. ~하기·~한다·~해야 함·~바랍니다 같은 동사형으로 끝내지 않는다"],
   "references": "참고자료가 무엇을 담고 있는지 1~3문장 (자료가 없으면 빈 문자열)"
 }}
 progress 는 중요한 것만 오래된 순으로 최대 8개, next 는 최대 5개."""
@@ -89,7 +89,7 @@ def _clean(data: dict) -> dict:
         if isinstance(p, dict) and str(p.get('what') or '').strip():
             prog.append({'date': str(p.get('date') or '')[:10], 'what': str(p['what']).strip()[:200]})
     return {'overview': str(data.get('overview') or '').strip()[:1500], 'progress': prog[:8],
-            'next': [str(x).strip()[:200] for x in data.get('next') or [] if str(x).strip()][:5],
+            'next': [llm.noun_style(x)[:200] for x in data.get('next') or [] if str(x).strip()][:5],
             'references': str(data.get('references') or '').strip()[:800]}
 
 

@@ -239,7 +239,7 @@ CLASSIFY_SYSTEM = """너는 임원조직 담당자의 메일을 정리하는 비
 - absence: 임원(상무·부사장·마스터 등)의 휴가·출장·교육·병가 등 부재(자리 비움)를 알리는 메일 (부재 현황, 휴가·출장
   신청·안내). 날짜·시간이 표로 정리돼 있어도 원장님·피플팀장 본인 일정이 아니라 임원들의 부재면 schedule 이 아니라 absence.
 - ignore: 공지·광고·자동 발송·참고용이라 할 일이 없는 메일
-task 나 both 면 해야 할 일을 tasks 에 넣는다(제목은 동사로 끝나는 한 문장, 기한은 YYYY-MM-DD — '금요일까지' 같은
+task 나 both 면 해야 할 일을 tasks 에 넣는다(제목은 개조식 명사형 — 예: '예산안 수정본 회신', '3분기 실적 보고서 작성'. ~하기·~한다·~해야 함·~바랍니다 같은 동사형으로 끝내지 않는다, 기한은 YYYY-MM-DD — '금요일까지' 같은
 상대 표현은 메일 날짜 기준, 없으면 빈 문자열, 담당자는 메일에 이름이 있을 때만, 여러 명이면 쉼표로).
 schedule 이나 both 면 owner 에 누구 일정인지 넣는다: 원장님이면 director, 피플팀장이면 people (아니면 빈 문자열).
 반드시 JSON 만 출력: {"kind": "schedule|task|both|absence|ignore", "owner": "director|people|", "reason": "한 줄 근거",
@@ -256,7 +256,8 @@ def _clean_tasks(raw) -> list[dict]:
             due = date.fromisoformat(due).isoformat() if due else ''
         except ValueError:
             due = ''
-        out.append({'title': str(t['title']).strip()[:300], 'due': due, 'assignee': str(t.get('assignee') or '')[:100]})
+        out.append({'title': llm.noun_style(t['title'])[:300], 'due': due,
+                    'assignee': str(t.get('assignee') or '')[:100]})
     return out[:10]
 
 

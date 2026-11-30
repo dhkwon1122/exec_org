@@ -84,7 +84,7 @@ def test_classify_first_then_only_that_categorys_ai(monkeypatch):
     owners = {s: schedules.get_import(by[s]['schedule_import_id'])['owner'] for s in ('원장님 주간', '피플팀장 면담')}
     assert owners == {'원장님 주간': 'director', '피플팀장 면담': 'people'}
     assert by['부사장 휴가']['suggestion']['absences'][0]['person'] == '김영수'
-    assert by['자료 요청']['suggestion']['tasks'][0]['title'] == '자료 보내기'
+    assert by['자료 요청']['suggestion']['tasks'][0]['title'] == '자료 송부'  # 할 일 제목은 개조식 명사형으로
     assert '분류: 원장님 일정' in by['원장님 주간']['reason'] and '→ 원장님 일정 정리' in by['원장님 주간']['reason']
     from collections import Counter  # 분류마다 그 처리만 (뉴스레터는 분류만, 상위 업무 추천은 업무 이력에 딸림)
     assert Counter(k for k, _ in called if k not in ('classify', 'parent')) == {'schedule': 2, 'absence': 1, 'tasks': 1}
