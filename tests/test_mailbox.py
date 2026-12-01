@@ -885,3 +885,58 @@ def test_reread_message():
     msg, color = inbox.reread_message({'updated': 2, 'same': 1, 'missing': 1})
     assert '바뀐 메일 2통' in msg and '원문이 없는 메일 1통' in msg and '다시 분석' in msg and color == 'success'
     assert inbox.reread_message({'updated': 0, 'same': 3, 'missing': 0})[1] == 'info'
+
+
+def test_html_original_is_kept_and_body_is_rebuilt_when_reading_improves(monkeypatch):
+    from services import mail_text
+    pop = FakePOP([_mail('부재 현황', 'a@x', '<style>p{color:red}</style><script>x()</script>' + ABSENCE_HTML,
+                         mid='<h1@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    mid = mailbox.list_mails()[0]['id']
+    page = mailbox.mail_html(mid)
+    assert '<table>' in page and '<script' not in page and '<style' not in page
+    assert mailbox.get_mail(mid)['has_html']
+    # 예전 방식으로 만든 본문 → 열 때 원문에서 지금 방식으로 다시
+    mailbox._update(mid, body='이전무 | 교육 연차 | 11/20 어학교육 11/22 연차', body_ver=0)
+    body = mailbox.get_mail(mid)['body']
+    assert '이전무 | 교육 | 11/20 어학교육\n이전무 | 연차 | 11/22 연차' in body
+    monkeypatch.setattr(mail_text, 'html_body_text', lambda h: pytest.fail('이미 지금 방식이면 다시 만들지 않는다'))
+    assert mailbox.get_mail(mid)['body'] == body
+
+
+def test_old_mail_without_html_gets_it_from_reread():
+    pop = FakePOP([_mail('부재 현황', 'a@x', ABSENCE_HTML, mid='<h2@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    mid = mailbox.list_mails()[0]['id']
+    mailbox._update(mid, body_html='', body_ver=0)  # 원문을 저장하기 전에 받은 메일
+    assert not mailbox.get_mail(mid)['has_html']
+    assert mailbox.reread([mid], connect=lambda cfg: pop)['updated'] == 1
+    assert '<table>' in mailbox.mail_html(mid)
+
+
+def test_link_addresses_stay_in_body_text():
+    from services import mail_text
+    text = mail_text.html_to_text('<p>부재 일정은 <a href="https://wiki.x/pages/123">여기</a> 참고. '
+                                  '<a href="https://a.b/c">https://a.b/c</a> <a href="mailto:x@y">메일</a></p>'
+                                  '<table><tr><td><a href="https://w/p/1">현황</a></td><td>b</td></tr></table>')
+    assert text == '부재 일정은 여기 (https://wiki.x/pages/123) 참고. https://a.b/c 메일\n\n현황 (https://w/p/1) | b'
+
+
+def test_html_view_blocks_outside_resources():
+    import app  # noqa: F401 — 페이지 등록
+    from pages import inbox
+    pop = FakePOP([_mail('부재 현황', 'a@x', ABSENCE_HTML, mid='<h3@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    mid = mailbox.list_mails()[0]['id']
+    doc, style = inbox.show_html(mid, 0)
+    assert doc.startswith('<meta http-equiv="Content-Security-Policy"') and '<table>' in doc and style == {}
+    assert inbox.show_html(None, 0) == ('', {'display': 'none'})
+
+
+def test_html_view_drops_outside_images():
+    import app  # noqa: F401 — 페이지 등록
+    from pages import inbox
+    pop = FakePOP([_mail('그림', 'a@x', '<p>x</p><img src="https://track.example/p.gif"><img src="cid:1">', mid='<h4@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    doc, _ = inbox.show_html(mailbox.list_mails()[0]['id'], 0)
+    assert 'track.example' not in doc and 'cid:1' in doc

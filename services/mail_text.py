@@ -22,7 +22,11 @@ class _HTMLText(HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.out, self.tables, self.skip = [], [], 0
+        self.out, self.tables, self.skip, self.links = [], [], 0, []
+
+    def _target(self):
+        cell = self._cell()
+        return cell if cell is not None else self.out
 
     def _cell(self):
         return self.tables[-1]['cell'] if self.tables else None
@@ -35,6 +39,10 @@ class _HTMLText(HTMLParser):
             return 1
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'a':  # 링크 — 글자에 주소가 안 보이면 끝에 주소를 붙인다 (컨플루언스 링크를 '여기'로 건 메일)
+            target = self._target()
+            self.links.append((str(dict(attrs).get('href') or '').strip(), target, len(target)))
+            return
         if tag in ('style', 'script', 'head'):
             self.skip += 1
         elif tag == 'table':
@@ -52,6 +60,14 @@ class _HTMLText(HTMLParser):
             self.out.append('\n')
 
     def handle_endtag(self, tag):
+        if tag == 'a':
+            if self.links:
+                href, target, start = self.links.pop()
+                text = ''.join(target[start:]) if target is self._target() else ''
+                if (re.match(r'https?://', href) and len(href) <= 300 and text.strip() and href not in text
+                        and not self.skip):
+                    target.append(f' ({href})')
+            return
         if tag in ('style', 'script', 'head'):
             self.skip = max(0, self.skip - 1)
         elif tag in ('td', 'th') and self.tables and self.tables[-1]['cell'] is not None:
@@ -186,6 +202,24 @@ def expand_spans(rows: list[list[tuple[str, int, int]]]) -> list[list[str]]:
     return grid
 
 
+# 본문 글 만드는 방식(html_to_text)의 판 — 표 읽기 등을 고치면 올린다. 저장해 둔 HTML 원문이 있는 메일은
+# 열 때 이 판보다 예전 글이면 원문에서 다시 만든다 (services/mailbox.get_mail).
+TEXT_VERSION = 2
+MAX_HTML_CHARS = 2_000_000
+
+
+def clean_html(html: str) -> str:
+    """저장할 HTML 원문 — 스크립트·스타일 시트·주석·머리는 뺀다 (본문 글을 다시 만들고 원문 모양을 보여 주는 데만 쓴다)."""
+    h = re.sub(r'<!--.*?-->', '', html or '', flags=re.S)
+    h = re.sub(r'<(script|style|head)\b.*?</\1\s*>', '', h, flags=re.S | re.I)
+    return h.strip()[:MAX_HTML_CHARS]
+
+
+def html_body_text(html: str) -> str:
+    """메일 HTML 본문 → 저장할 본문 글."""
+    return html_to_text(html).replace('\r\n', '\n').strip()
+
+
 def html_to_text(html: str) -> str:
     p = _HTMLText()
     p.feed(html or '')
@@ -293,8 +327,10 @@ def _eml(data: bytes) -> dict:
     msg = email.message_from_bytes(data, policy=email.policy.default)
     html_part = msg.get_body(preferencelist=('html',))
     plain_part = msg.get_body(preferencelist=('plain',))
+    html = ''
     if html_part is not None:
-        body = html_to_text(_part_text(html_part))
+        html = clean_html(_part_text(html_part))
+        body = html_to_text(html)
     elif plain_part is not None:
         body = _part_text(plain_part)
     else:
@@ -312,7 +348,7 @@ def _eml(data: bytes) -> dict:
     # Date 머리가 없으면(저장 방식에 따라) 본문에 붙은 '보낸 날짜:' 줄로
     return {'name': subject, 'mail_date': _date_of(msg.get('date')) or _header_date(body), 'text': body,
             'sender': header('from'), 'message_id': header('message-id'), 'mail_at': datetime_of(msg.get('date')),
-            'in_reply_to': header('in-reply-to'), 'references': header('references')}
+            'in_reply_to': header('in-reply-to'), 'references': header('references'), 'html': html}
 
 
 def attachments(data: bytes, max_bytes: int = 30 * 1024 * 1024) -> list[tuple[str, bytes]]:
