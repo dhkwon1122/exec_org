@@ -79,6 +79,9 @@ def layout(mail=None, q=None, **_):
                                className='me-1', disabled=True),
                     dbc.Button('분류 바꾸기', id='ib-bulk-cat-go', size='sm', color='secondary', outline=True,
                                disabled=True),
+                    dbc.Button([html.I(className='bi bi-file-earmark-arrow-down me-1'), '원문 다시 읽기'],
+                               id='ib-bulk-reread', size='sm', color='secondary', outline=True, disabled=True,
+                               title='메일 서버에서 원문을 다시 받아 본문을 새로 읽습니다 (표 읽기가 나아진 뒤 예전 메일에)'),
                 ], className='d-flex align-items-center flex-wrap gap-1 mb-2 inbox-bulk'),
                 dcc.Store(id='ib-limit', data=PAGE),
                 dcc.Loading(html.Div(id='ib-list'), type='dot', delay_show=400),
@@ -103,6 +106,10 @@ def layout(mail=None, q=None, **_):
                         html.Div([
                             dbc.Button([html.I(className='bi bi-magic me-1'), 'AI 분석 실행'], id='ib-ai-run',
                                        color='primary', size='sm', className='me-2'),
+                            dbc.Button([html.I(className='bi bi-file-earmark-arrow-down me-1'), '원문 다시 읽기'],
+                                       id='ib-reread', color='secondary', outline=True, size='sm', className='me-2',
+                                       title='메일 서버에서 원문을 다시 받아 본문(표 등)을 새로 읽습니다. '
+                                             '분석 결과는 그대로 두니 바뀐 본문으로 보려면 AI 분석을 다시 실행하세요.'),
                             dcc.Loading(html.Span(id='ib-ai-busy', className='small text-muted'), type='dot'),
                         ], className='d-flex align-items-center mt-2'),
                         html.Div(id='ib-ai-summary', className='mt-2'),
@@ -412,13 +419,14 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
 
 @callback(Output('ib-checked', 'data'), Output('ib-bulk-count', 'children'), Output('ib-bulk-ignore', 'disabled'),
           Output('ib-bulk-cat', 'disabled'), Output('ib-bulk-cat-go', 'disabled'), Output('ib-bulk-cat', 'options'),
+          Output('ib-bulk-reread', 'disabled'),
           Input({'type': 'ib-chk', 'id': ALL}, 'value'), State({'type': 'ib-chk', 'id': ALL}, 'id'))
 def checked_mails(values, ids):
     picked = [i['id'] for i, v in zip(ids or [], values or []) if v]
     opts = [{'label': '미분류', 'value': ''}] + [{'label': c['name'], 'value': str(c['id'])}
                                                 for c in mail_categories.list_categories()]
     none = not picked
-    return picked, f'{len(picked)}통 선택' if picked else '', none, none, none, opts
+    return picked, f'{len(picked)}통 선택' if picked else '', none, none, none, opts, none
 
 
 @callback(Output({'type': 'ib-chk', 'id': ALL}, 'value'), Input('ib-chk-all', 'value'),
@@ -612,6 +620,36 @@ def act(_a, _i, _r, _f, sel, n):
     more = mailbox.complete(sel, by)
     return ((n or 0) + 1, '처리 완료했습니다.' + (f' 같은 스레드의 이전 메일 {more}통도 함께 처리 완료.' if more else '')
             + (f" (처리하지 않고 둔 추천: {', '.join(left)})" if left else ''), True, 'success')
+
+
+def reread_message(r: dict) -> tuple[str, str]:
+    """원문 다시 읽기 결과 → (안내, 색)."""
+    parts = [f"본문이 바뀐 메일 {r['updated']}통", f"그대로 {r['same']}통"]
+    if r['missing']:
+        parts.append(f"서버에 원문이 없는 메일 {r['missing']}통 (서버에서 지웠거나 붙여 넣은 메일)")
+    tail = ' 바뀐 본문으로 부재·일정을 다시 뽑으려면 AI 에게 맡기기에서 다시 분석하세요.' if r['updated'] else ''
+    return '원문을 다시 읽었습니다 — ' + ', '.join(parts) + '.' + tail, 'success' if r['updated'] else 'info'
+
+
+@callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
+          Output('ib-msg', 'is_open', allow_duplicate=True), Output('ib-msg', 'color', allow_duplicate=True),
+          Input('ib-reread', 'n_clicks'), Input('ib-bulk-reread', 'n_clicks'),
+          State('ib-sel', 'data'), State('ib-checked', 'data'), State('ib-refresh', 'data'), prevent_initial_call=True)
+def reread(_one, _many, sel, picked, n):
+    """메일 서버에서 원문을 다시 받아 본문을 새로 읽는다 — 고른 메일 하나, 또는 체크한 메일들."""
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return no_update, no_update, no_update, no_update
+    ids = picked if ctx.triggered_id == 'ib-bulk-reread' else ([sel] if sel else [])
+    if not ids:
+        return no_update, no_update, no_update, no_update
+    if not mailbox.is_configured():
+        return no_update, 'POP3 가 설정되지 않아 원문을 다시 받을 수 없습니다.', True, 'warning'
+    try:
+        r = mailbox.reread(ids)
+    except Exception as e:  # noqa: BLE001 — 연결 실패·가져오는 중
+        return no_update, f'원문을 다시 읽지 못했습니다: {str(e)[:200]}', True, 'warning'
+    msg, color = reread_message(r)
+    return (n or 0) + 1, msg, True, color
 
 
 # ── 업무 직접 연결·만들기 ─────────────────────────────────────────────
