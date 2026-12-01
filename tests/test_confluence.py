@@ -439,3 +439,41 @@ def test_absences_from_multiline_cells_with_uneven_lines():
     assert [(r['person'], r['kind'], r['start_date'], r['end_date']) for r in rows] == [
         ('이전무', '휴가', '2026-11-03', '2026-11-05'), ('이전무', '출장', '2026-11-10', '2026-11-10'),
         ('김상무', '교육', '2026-11-12', '2026-11-12'), ('이전무', '휴가', '2026-11-13', '2026-11-13')]
+
+
+FORWARDED_PAGE = (  # 전달된 컨플루언스 페이지 — 메일 틀 표 안에 페이지 표가 들어 있다 (Outlook 꾸밈 포함)
+    '<div><b>From:</b> Confluence<br><b>Sent:</b> Monday, November 30, 2026 9:00 AM</div>'
+    '<table width="100%" class="email-wrapper"><tr><td>'
+    '<table class="content"><tr><td></td><td><h2>12월 임원 부재</h2><p>공유드립니다.</p>'
+    '<table class="confluenceTable"><colgroup><col/><col/></colgroup><tbody>'
+    '<tr><th class="confluenceTh"><p>성명</p></th><th class="confluenceTh">기간</th><th>구분</th></tr>'
+    '<tr><td class="confluenceTd"><p class=MsoNormal>이전무<o:p></o:p></p></td>'
+    '<td class="confluenceTd"><div class="content-wrapper"><p>12.3 ~</p><p>12.5</p><p>12.10</p></div></td>'
+    '<td class="confluenceTd"><p>휴가</p><p>&nbsp;</p><p>출장</p></td></tr>'
+    '<tr><td>김상무<br>이전무</td><td>12.12<br>12.15</td><td>교육<br>휴가</td></tr>'
+    '</tbody></table></td><td></td></tr></table>'
+    '</td></tr><tr><td><p>이 메일은 Confluence 에서 보냈습니다.</p></td></tr></table>')
+
+
+def test_forwarded_page_table_keeps_rows_inside_layout_tables():
+    from services import mail_text
+    assert mail_text.html_to_text(FORWARDED_PAGE).splitlines()[3:] == [
+        '12월 임원 부재', '공유드립니다.', '성명 | 기간 | 구분',
+        '이전무 | 12.3 ~ 12.5 | 휴가', '이전무 | 12.10 | 출장',
+        '김상무 | 12.12 | 교육', '이전무 | 12.15 | 휴가', '이 메일은 Confluence 에서 보냈습니다.']
+
+
+def test_absences_from_forwarded_page():
+    from services import absences, mail_text
+    store.create_person('이전무')
+    store.create_person('김상무')
+    rows, _ = absences.extract(mail_text.html_to_text(FORWARDED_PAGE), '2026-11-30', 'FW: 12월 임원 부재')
+    assert [(r['person'], r['kind'], r['start_date'], r['end_date']) for r in rows] == [
+        ('이전무', '휴가', '2026-12-03', '2026-12-05'), ('이전무', '출장', '2026-12-10', '2026-12-10'),
+        ('김상무', '교육', '2026-12-12', '2026-12-12'), ('이전무', '휴가', '2026-12-15', '2026-12-15')]
+
+
+def test_table_inside_a_data_cell_stays_in_that_cell():
+    from services import mail_text
+    html = '<table><tr><td>회의</td><td><table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table></td></tr></table>'
+    assert mail_text.html_to_text(html) == '회의 | A | B / C | D'
