@@ -18,10 +18,11 @@ def _file_size(rel: str) -> int:
 
 
 def report() -> dict:
-    """{'mails', 'mail_text', 'by_status', 'mail_records', 'mail_record_text', 'attachments', 'attachment_files',
+    """{'mails', 'mail_text', 'mail_html'(HTML 원문 글자 수), 'by_status', 'mail_records', 'mail_record_text', 'attachments', 'attachment_files',
         'attachment_bytes', 'duplicate_files', 'duplicate_bytes'} — 글자 수·바이트."""
     with db.SessionLocal() as s:
-        mails, text = s.execute(select(func.count(), func.coalesce(func.sum(func.length(InboundMail.body)), 0))).one()
+        mails, text, page = s.execute(select(func.count(), func.coalesce(func.sum(func.length(InboundMail.body)), 0),
+                                             func.coalesce(func.sum(func.length(InboundMail.body_html)), 0))).one()
         by_status = dict(s.execute(select(InboundMail.status, func.count()).group_by(InboundMail.status)).all())
         rec, rec_text = s.execute(select(func.count(), func.coalesce(func.sum(func.length(HistoryEntry.content)), 0))
                                   .where(HistoryEntry.content.like('[받은 메일]%'))).one()
@@ -34,7 +35,7 @@ def report() -> dict:
             groups[(digest, size)].add(path)
     dup_files = sum(len(p) - 1 for p in groups.values() if len(p) > 1)
     dup_bytes = sum(size * (len(p) - 1) for (_d, size), p in groups.items() if len(p) > 1)
-    return {'mails': mails, 'mail_text': int(text), 'by_status': by_status, 'mail_records': rec,
+    return {'mails': mails, 'mail_text': int(text), 'mail_html': int(page), 'by_status': by_status, 'mail_records': rec,
             'mail_record_text': int(rec_text), 'attachments': len(atts), 'attachment_files': len(paths),
             'attachment_bytes': total, 'duplicate_files': dup_files, 'duplicate_bytes': dup_bytes}
 

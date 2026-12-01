@@ -17,7 +17,7 @@ def mb(n: int) -> str:
 
 def main() -> int:
     r = storage.report()
-    print(f"받은 메일 {r['mails']:,}통 · 본문 {r['mail_text']:,}자")
+    print(f"받은 메일 {r['mails']:,}통 · 본문 {r['mail_text']:,}자 · HTML 원문 {r['mail_html']:,}자")
     print('  상태별: ' + ', '.join(f'{k} {v:,}' for k, v in sorted(r['by_status'].items(), key=lambda kv: -kv[1])))
     print(f"업무에 연결된 메일 기록 {r['mail_records']:,}건 · {r['mail_record_text']:,}자 (업무 기록으로 복사된 본문)")
     print(f"첨부 {r['attachments']:,}건 · 파일 {r['attachment_files']:,}개 · {mb(r['attachment_bytes'])}")

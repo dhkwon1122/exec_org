@@ -131,7 +131,7 @@ def _mail_dict(m: InboundMail) -> dict:
             'body': m.body or '', 'status': m.status, 'kind': m.kind or '', 'rule_id': m.rule_id,
             'reason': m.reason or '', 'suggestion': sug, 'schedule_import_id': m.schedule_import_id,
             'task_ids': [int(x) for x in (m.task_ids or '').split(',') if x.strip().isdigit()],
-            'error': m.error or '', 'received_at': m.received_at.strftime('%Y-%m-%d %H:%M') if m.received_at else '',
+            'has_html': bool(m.body_html), 'error': m.error or '', 'received_at': m.received_at.strftime('%Y-%m-%d %H:%M') if m.received_at else '',
             'handled_at': m.handled_at.strftime('%Y-%m-%d %H:%M') if m.handled_at else '',
             'handled_by': m.handled_by or '', 'category_id': m.category_id,
             'category_source': m.category_source or '', 'thread_key': m.thread_key or '',
@@ -190,9 +190,23 @@ def snippet(text: str, terms: list[str], width: int = 120) -> str:
 
 
 def get_mail(mail_id: int) -> dict | None:
+    """메일 한 통. HTML 원문이 저장돼 있고 본문 글이 예전 방식(mail_text.TEXT_VERSION)으로 만든 것이면
+    원문에서 지금 방식으로 다시 만들어 저장한다 — 표 읽기가 나아지면 예전 메일도 열 때 따라온다."""
     with db.SessionLocal() as s:
         m = s.get(InboundMail, mail_id)
-        return _mail_dict(m) if m else None
+        if m is None:
+            return None
+        if m.body_html and (m.body_ver or 0) < mail_text.TEXT_VERSION and m.status != 'skipped':
+            m.body = mail_text.html_body_text(m.body_html)
+            m.body_ver = mail_text.TEXT_VERSION
+            s.commit()
+        return _mail_dict(m)
+
+
+def mail_html(mail_id: int) -> str:
+    """저장해 둔 HTML 원문 (없으면 '')."""
+    with db.SessionLocal() as s:
+        return s.scalar(select(InboundMail.body_html).where(InboundMail.id == mail_id)) or ''
 
 
 def counts() -> dict:
@@ -1258,7 +1272,8 @@ def fetch_new(connect=None, process_now: bool = True) -> dict:
                               sender=parsed['sender'][:300], mail_date=parsed['mail_date'],
                               mail_at=datetime.strptime(parsed['mail_at'], '%Y-%m-%d %H:%M')
                               if parsed.get('mail_at') else None,
-                              body='' if old else parsed['text'], status='skipped' if old else 'review')
+                              body='' if old else parsed['text'], status='skipped' if old else 'review',
+                              body_html='' if old else parsed.get('html', ''), body_ver=mail_text.TEXT_VERSION)
                 if uid in deferred:
                     mid = deferred[uid]
                     result = s.execute(update(InboundMail).where(InboundMail.id == mid, *deferred_conditions)
@@ -1346,7 +1361,8 @@ def reread(mail_ids: list[int] | None = None, since: str = '', connect=None, dry
     분석 결과(추천)는 그대로 둔다 — 바뀐 본문으로 다시 보려면 'AI 분석'을 다시 돌린다.
     → {'checked', 'updated', 'same', 'missing', 'updated_ids'}"""
     with db.SessionLocal() as s:
-        q = select(InboundMail.id, InboundMail.uidl, InboundMail.body).where(InboundMail.status != 'skipped')
+        q = select(InboundMail.id, InboundMail.uidl, InboundMail.body, InboundMail.body_html).where(
+            InboundMail.status != 'skipped')
         if mail_ids is not None:
             q = q.where(InboundMail.id.in_([int(i) for i in mail_ids]))
         elif since:
@@ -1368,18 +1384,19 @@ def reread(mail_ids: list[int] | None = None, since: str = '', connect=None, dry
             for line in listing:
                 num, uid = line.decode('utf-8', 'replace').split(None, 1)
                 nums[uid.strip()] = int(num)
-            for mid, uid, body in targets:
+            for mid, uid, body, old_html in targets:
                 num = nums.get(uid or '')
                 if num is None:
                     out['missing'] += 1
                     continue
                 _, lines, _ = conn.retr(num)
-                text = mail_text.from_bytes(b'\r\n'.join(lines))['text']
-                if text == (body or ''):
+                parsed = mail_text.from_bytes(b'\r\n'.join(lines))
+                text, page = parsed['text'], parsed.get('html', '')
+                if text == (body or '') and page == (old_html or ''):
                     out['same'] += 1
                     continue
-                if not dry_run:
-                    _update(mid, body=text)
+                if not dry_run:  # HTML 원문도 저장 — 다음부터는 서버에 다시 묻지 않고 원문에서 글을 다시 만든다
+                    _update(mid, body=text, body_html=page, body_ver=mail_text.TEXT_VERSION)
                 out['updated'] += 1
                 out['updated_ids'].append(mid)
         finally:

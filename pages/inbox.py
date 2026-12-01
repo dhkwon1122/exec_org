@@ -1,5 +1,7 @@
 """받은 메일 — POP3 로 가져온 메일의 처리 결과(자동 처리)와 추천(확인 필요), 분류 규칙.
 추천 항목(업무 후보·일정(원장님·피플팀장)·임원 부재·임원 정보 변경)은 항목마다 따로 처리하고, 다 봤으면 '처리 완료'."""
+import re
+
 import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, dash_table, dcc, html, no_update
@@ -108,7 +110,7 @@ def layout(mail=None, q=None, **_):
                                        color='primary', size='sm', className='me-2'),
                             dbc.Button([html.I(className='bi bi-file-earmark-arrow-down me-1'), '원문 다시 읽기'],
                                        id='ib-reread', color='secondary', outline=True, size='sm', className='me-2',
-                                       title='메일 서버에서 원문을 다시 받아 본문(표 등)을 새로 읽습니다. '
+                                       title='메일 서버에서 원문을 다시 받아 본문(표 등)을 새로 읽고 HTML 원문도 저장합니다. '
                                              '분석 결과는 그대로 두니 바뀐 본문으로 보려면 AI 분석을 다시 실행하세요.'),
                             dcc.Loading(html.Span(id='ib-ai-busy', className='small text-muted'), type='dot'),
                         ], className='d-flex align-items-center mt-2'),
@@ -270,6 +272,11 @@ def layout(mail=None, q=None, **_):
                               html.Pre(id='ib-body', className='small bg-body-tertiary p-2 rounded',
                                        style={'whiteSpace': 'pre-wrap', 'maxHeight': '50vh', 'overflowY': 'auto'})],
                              id='ib-body-box', style={'display': 'none'}),
+                html.Details([html.Summary('원문 모양으로 보기 (표·서식 그대로)', className='small mt-2'),
+                              # 메일 HTML 은 샌드박스 iframe 안에서만 — 스크립트·바깥 그림·링크 이동 없이 모양만
+                              html.Iframe(id='ib-body-html', sandbox='', className='w-100 border rounded bg-white',
+                                          style={'height': '60vh'})],
+                             id='ib-html-box', style={'display': 'none'}),
             ]), lg=7),
         ]),
 
@@ -620,6 +627,22 @@ def act(_a, _i, _r, _f, sel, n):
     more = mailbox.complete(sel, by)
     return ((n or 0) + 1, '처리 완료했습니다.' + (f' 같은 스레드의 이전 메일 {more}통도 함께 처리 완료.' if more else '')
             + (f" (처리하지 않고 둔 추천: {', '.join(left)})" if left else ''), True, 'success')
+
+
+# 원문 HTML 은 바깥 자원을 못 불러오게 (추적 그림 등) — 글·표·서식만 보인다
+_HTML_GUARD = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; '
+               'img-src data:">')
+
+
+@callback(Output('ib-body-html', 'srcDoc'), Output('ib-html-box', 'style'),
+          Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
+def show_html(sel, _):
+    """저장해 둔 HTML 원문이 있으면 원문 모양으로 (예전 메일은 '원문 다시 읽기' 뒤에 생긴다)."""
+    page = mailbox.mail_html(sel) if sel else ''
+    if not page:
+        return '', {'display': 'none'}
+    page = re.sub(r'''\s(?:src|background)\s*=\s*(["'])\s*(?:https?:)?//[^"']*\1''', ' ', page, flags=re.I)  # 바깥 그림은 아예 빼기
+    return _HTML_GUARD + page, {}
 
 
 def reread_message(r: dict) -> tuple[str, str]:

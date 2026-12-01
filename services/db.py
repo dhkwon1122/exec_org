@@ -529,6 +529,10 @@ class InboundMail(Base):
     mail_date = Column(String(10), default='')
     mail_at = Column(DateTime, nullable=True)  # 메일을 보낸(받은) 시각 — Date 머리, 서버 시간대 (예전 메일은 없음)
     body = Column(Text, default='')
+    # HTML 원문 (스크립트·스타일 뺀 것) — 본문 글을 만드는 방식이 나아지면 여기서 다시 만들고, 원문 모양으로 보여 준다.
+    # 예전 메일은 비어 있다 (받은 메일 화면의 '원문 다시 읽기'로 채운다)
+    body_html = Column(Text, default='')
+    body_ver = Column(Integer, default=0)  # body 를 만든 mail_text.TEXT_VERSION
     # skipped(오래돼 건너뜀) / auto(규칙으로 자동 반영) / review(확인 필요) / done(사람이 반영) / ignored(무시) / failed
     status = Column(String(20), default='review', index=True)
     kind = Column(String(20), default='')  # schedule / task / both / ignore — 규칙 또는 AI 판단
