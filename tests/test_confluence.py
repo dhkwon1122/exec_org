@@ -395,3 +395,47 @@ def test_multiline_absence_cell_gives_two_absences():
          '<td>휴가<br/>교육</td></tr></table>')
     rows, _ = absences.extract(confluence.storage_to_text(s), '2026-10-30', '부재')
     assert [(r['kind'], r['start_date']) for r in rows] == [('휴가', '2026-11-03'), ('교육', '2026-11-05')]
+
+
+@pytest.mark.parametrize('html, expected', [
+    # 사유 칸만 줄이 하나 더 (긴 사유가 넘어감) — 날짜 칸 줄 수대로 나누고 그 칸은 통째로
+    ('<table><tr><td>이전무</td><td>11.3<br/>11.5</td><td>휴가<br/>교육</td><td>가족 행사<br/>리더십 교육<br/>(서울)</td>'
+     '</tr></table>',
+     '이전무 | 11.3 | 휴가 | 가족 행사 / 리더십 교육 / (서울)\n이전무 | 11.5 | 교육 | 가족 행사 / 리더십 교육 / (서울)'),
+    # 기간 하나가 두 줄에 걸친 칸이 섞여도 일정마다
+    ('<table><tr><td>이전무</td><td>11.3 ~<br/>11.5<br/>11.10</td><td>휴가<br/>출장</td></tr></table>',
+     '이전무 | 11.3 ~ 11.5 | 휴가\n이전무 | 11.10 | 출장'),
+    ('<table><tr><td>이전무</td><td>11.3<br/>~ 11.5<br/>11.10</td><td>휴가<br/>출장</td></tr></table>',
+     '이전무 | 11.3 ~ 11.5 | 휴가\n이전무 | 11.10 | 출장'),
+    # 날짜 뒤 덧붙임 줄 '(오후)' 은 그 날짜에
+    ('<table><tr><td>이전무</td><td>11.3<br/>(오후)<br/>11.5</td><td>반차<br/>휴가</td></tr></table>',
+     '이전무 | 11.3 (오후) | 반차\n이전무 | 11.5 | 휴가'),
+    # 글머리표·요일·연도 붙은 날짜
+    ('<table><tr><td>이전무</td><td>- 2026.11.3(화)<br/>- 11.5(목)</td><td>휴가<br/>교육</td></tr></table>',
+     '이전무 | - 2026.11.3(화) | 휴가\n이전무 | - 11.5(목) | 교육'),
+    # 사람도 줄마다
+    ('<table><tr><td>김상무<br/>이전무</td><td>11.3<br/>11.5</td><td>휴가<br/>출장</td></tr></table>',
+     '김상무 | 11.3 | 휴가\n이전무 | 11.5 | 출장'),
+])
+def test_multiline_cells_split_more_layouts(html, expected):
+    from services import mail_text
+    assert mail_text.html_to_text(html) == expected
+
+
+def test_pasted_table_with_multiline_cells_splits_rows():
+    from services import mail_text
+    text = '성명\t일정\t사유\n이전무\t"11.3\n11.5"\t"휴가\n교육"'
+    assert mail_text.from_pasted(text)['text'] == '성명 | 일정 | 사유\n이전무 | 11.3 | 휴가\n이전무 | 11.5 | 교육'
+
+
+def test_absences_from_multiline_cells_with_uneven_lines():
+    from services import absences
+    store.create_person('이전무')
+    store.create_person('김상무')
+    s = ('<table><tr><th>성명</th><th>기간</th><th>구분</th><th>비고</th></tr>'
+         '<tr><td>이전무</td><td>11.3 ~<br/>11.5<br/>11.10</td><td>휴가<br/>출장</td><td>가족 행사<br/>부산 고객사<br/>방문</td></tr>'
+         '<tr><td>김상무<br/>이전무</td><td>11.12<br/>11.13</td><td>교육<br/>휴가</td><td></td></tr></table>')
+    rows, _ = absences.extract(confluence.storage_to_text(s), '2026-10-30', '부재')
+    assert [(r['person'], r['kind'], r['start_date'], r['end_date']) for r in rows] == [
+        ('이전무', '휴가', '2026-11-03', '2026-11-05'), ('이전무', '출장', '2026-11-10', '2026-11-10'),
+        ('김상무', '교육', '2026-11-12', '2026-11-12'), ('이전무', '휴가', '2026-11-13', '2026-11-13')]
