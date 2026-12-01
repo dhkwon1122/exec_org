@@ -835,3 +835,53 @@ def test_fix_record_times_moves_old_mail_records():
     assert rec['occurred_at'].startswith(m['mail_at'])
     assert store.get_history(other['id'])['occurred_at'].startswith('2026-11-01 10:00')  # 사람이 쓴 기록은 그대로
     assert mailbox.fix_record_times()['changed'] == 0
+
+
+ABSENCE_HTML = ('<table><tr><th>성명</th><th>구분</th><th>일정</th></tr><tr>\n<td>이전무</td>\n'
+                '<td>\n교육\n연차\n</td>\n<td>\n11/20 어학교육\n11/22 연차\n</td>\n</tr></table>')
+
+
+def test_reread_rebuilds_body_from_server_and_keeps_results(monkeypatch):
+    pop = FakePOP([_mail('부재 현황', 'a@x', ABSENCE_HTML, mid='<r1@x>'), _mail('그대로', 'b@x', text='본문', mid='<r2@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    by = {m['subject']: m for m in mailbox.list_mails()}
+    old_mail, same_mail = by['부재 현황'], by['그대로']
+    mailbox._update(old_mail['id'], body='이전무 | 교육 연차 | 11/20 어학교육 11/22 연차',  # 예전 변환으로 저장된 본문
+                    suggestion={'absences': [{'person': '이전무'}]})
+    pasted = mailbox.InboundMail(uidl='paste-1', subject='붙여넣음', body='x', status='review')
+    with db.SessionLocal() as s:
+        s.add(pasted)
+        s.commit()
+        pasted_id = pasted.id
+
+    dry = mailbox.reread([old_mail['id'], same_mail['id'], pasted_id], connect=lambda cfg: pop, dry_run=True)
+    assert (dry['updated'], dry['same'], dry['missing']) == (1, 1, 1)
+    assert mailbox.get_mail(old_mail['id'])['body'].startswith('이전무 | 교육 연차')  # 셈만
+
+    r = mailbox.reread([old_mail['id'], same_mail['id'], pasted_id], connect=lambda cfg: pop)
+    assert (r['updated'], r['same'], r['missing'], r['updated_ids']) == (1, 1, 1, [old_mail['id']])
+    m = mailbox.get_mail(old_mail['id'])
+    assert '이전무 | 교육 | 11/20 어학교육\n이전무 | 연차 | 11/22 연차' in m['body']
+    assert m['suggestion']['absences'] == [{'person': '이전무'}]  # 분석 결과는 그대로
+    assert pop.quit_called
+
+
+def test_reread_by_date_and_busy_lock(monkeypatch, tmp_path):
+    import fcntl
+    import os
+    pop = FakePOP([_mail('부재 현황', 'a@x', ABSENCE_HTML, mid='<r1@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
+    assert mailbox.reread(since='2026-10-24', connect=lambda cfg: pop)['checked'] == 0  # 메일 날짜 10/23
+    assert mailbox.reread(since='2026-10-01', connect=lambda cfg: pop)['checked'] == 1
+    with open(os.path.join(str(tmp_path), '.mail_fetch.lock'), 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(ValueError, match='가져오는 중'):
+            mailbox.reread(since='2026-10-01', connect=lambda cfg: pop)
+
+
+def test_reread_message():
+    import app  # noqa: F401 — 페이지 등록
+    from pages import inbox
+    msg, color = inbox.reread_message({'updated': 2, 'same': 1, 'missing': 1})
+    assert '바뀐 메일 2통' in msg and '원문이 없는 메일 1통' in msg and '다시 분석' in msg and color == 'success'
+    assert inbox.reread_message({'updated': 0, 'same': 3, 'missing': 0})[1] == 'info'

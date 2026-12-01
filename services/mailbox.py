@@ -1339,6 +1339,57 @@ def last_run() -> dict:
         return {}
 
 
+def reread(mail_ids: list[int] | None = None, since: str = '', connect=None, dry_run: bool = False) -> dict:
+    """이미 받은 메일의 원문을 메일 서버(POP3)에서 다시 받아 본문 글을 새로 만든다 — 표 읽기 같은 본문 변환이 나아진 뒤
+    예전 메일에도 적용하려고. 서버에 남아 있는 메일만 (MAIL_DELETE_FROM_SERVER=1 로 지웠으면 'missing').
+    mail_ids 를 주면 그 메일만, 아니면 since(YYYY-MM-DD) 이후 메일 날짜의 메일 전부. 오래돼 건너뛴 메일은 빼고.
+    분석 결과(추천)는 그대로 둔다 — 바뀐 본문으로 다시 보려면 'AI 분석'을 다시 돌린다.
+    → {'checked', 'updated', 'same', 'missing', 'updated_ids'}"""
+    with db.SessionLocal() as s:
+        q = select(InboundMail.id, InboundMail.uidl, InboundMail.body).where(InboundMail.status != 'skipped')
+        if mail_ids is not None:
+            q = q.where(InboundMail.id.in_([int(i) for i in mail_ids]))
+        elif since:
+            q = q.where(InboundMail.mail_date >= since)
+        targets = list(s.execute(q.order_by(InboundMail.id)))
+    out = {'checked': len(targets), 'updated': 0, 'same': 0, 'missing': 0, 'updated_ids': []}
+    if not targets:
+        return out
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(os.path.join(db.DATA_DIR, '.mail_fetch.lock'), 'w') as lock:  # 가져오기와 같은 잠금 — POP3 는 한 번에 한 연결
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ValueError('지금 메일을 가져오는 중입니다 — 잠시 뒤 다시 하세요.') from None
+        conn = (connect or _connect)(settings())
+        try:
+            _, listing, _ = conn.uidl()
+            nums = {}
+            for line in listing:
+                num, uid = line.decode('utf-8', 'replace').split(None, 1)
+                nums[uid.strip()] = int(num)
+            for mid, uid, body in targets:
+                num = nums.get(uid or '')
+                if num is None:
+                    out['missing'] += 1
+                    continue
+                _, lines, _ = conn.retr(num)
+                text = mail_text.from_bytes(b'\r\n'.join(lines))['text']
+                if text == (body or ''):
+                    out['same'] += 1
+                    continue
+                if not dry_run:
+                    _update(mid, body=text)
+                out['updated'] += 1
+                out['updated_ids'].append(mid)
+        finally:
+            try:
+                conn.quit()
+            except Exception:  # noqa: BLE001
+                pass
+    return out
+
+
 def run_once() -> dict:
     """한 번 가져오기 — 결과를 상태 파일에 남긴다 (화면의 '마지막 확인'). 주기 실행과 '지금 가져오기'가 겹치지 않게
     파일 잠금으로 한 번에 하나만 돈다(겹치면 busy)."""
