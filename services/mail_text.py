@@ -85,27 +85,56 @@ class _HTMLText(HTMLParser):
         (cell if cell is not None else self.out).append(data)
 
 
-_DATE_LINE = re.compile(r'^\(?\s*(\d{4}\s*[./\-년]\s*)?\d{1,2}\s*[./월\-]\s*\d{1,2}\s*일?|^\d{1,2}\s*:\s*\d{2}|'
-                        r'^\d{1,2}\s*시|^(오전|오후)')
-_RANGE_EDGE = re.compile(r'(~|∼|-|부터)\s*$|^\s*(~|∼|-|까지)')
+_DATE_LINE = re.compile(r"^\(?\s*('?\d{2,4}\s*[./\-년]\s*)?\d{1,2}\s*[./월\-]\s*\d{1,2}\s*일?|^\d{1,2}\s*:\s*\d{2}|"
+                        r'^\d{1,2}\s*시|^\d{1,2}\s*일|^(오전|오후)\s*\d')
+_BULLET = re.compile(r'^\s*(?:[-•·*▪◦○●□■▶►※]|\d{1,2}\)|[①-⑳])\s*')
+
+
+def _is_date_line(x: str) -> bool:
+    return bool(_DATE_LINE.search(_BULLET.sub('', x)))
+
+
+def _cell_lines(cell: str) -> list[str]:
+    """칸 안 줄들 — 기간을 두 줄에 걸쳐 쓴 것('11.3 ~' + '11.5', '11.3' + '~ 11.5')은 한 줄로 잇는다."""
+    out = []
+    for x in (x.strip() for x in cell.split('\x1f')):
+        if not x:
+            continue
+        if out and (re.search(r'(~|∼|-|–|부터)\s*$', out[-1]) or re.match(r'\s*(~|∼|까지)', x)):
+            out[-1] = f'{out[-1]} {x}'
+        else:
+            out.append(x)
+    return out or ['']
+
+
+def _date_column(lines: list[str]) -> list[str] | None:
+    """날짜·시각 칸이면 그 줄들 (날짜 줄 뒤에 붙은 '(오후)'·'종일' 같은 덧붙임 줄은 앞 줄에 잇는다), 아니면 None."""
+    if len(lines) < 2 or not _is_date_line(lines[0]):
+        return None
+    out = []
+    for x in lines:
+        if _is_date_line(x) or not out:
+            out.append(x)
+        else:
+            out[-1] = f'{out[-1]} {x}'
+    return out if len(out) >= 2 else None
 
 
 def split_multiline_row(cells: list[str]) -> list[list[str]]:
     """칸 안에서 줄을 바꿔 일정 여러 개를 한 행에 적은 표 → 일정마다 한 행.
     예: '11. 3⏎11.5 | 휴가⏎교육' → '11. 3 | 휴가', '11.5 | 교육'.
-    날짜·시각 줄로만 된 칸이 있고, 줄이 여럿인 칸들의 줄 수가 같을 때만 나눈다 (한 줄 칸은 행마다 그대로).
-    '11.3 ~⏎11.5' 처럼 기간을 두 줄에 걸쳐 쓴 칸, 표 안의 표는 나누지 않는다."""
-    parts = [[x.strip() for x in c.split('\x1f') if x.strip()] or [''] for c in cells]
-    multi = [p for p in parts if len(p) > 1]
-    if not multi or len({len(p) for p in multi}) != 1:
+    날짜·시각 줄로 된 칸이 있어야 나누고, 그 칸의 줄 수가 일정 수다. 줄 수가 같은 칸은 줄마다 나누고,
+    한 줄 칸은 행마다 그대로, 줄 수가 다른 칸(긴 사유가 두 줄로 넘어간 것 등)은 칸 전체를 행마다 그대로 둔다.
+    '11.3 ~⏎11.5' 처럼 기간을 두 줄에 걸쳐 쓴 것은 한 일정으로 보고, 표 안의 표는 나누지 않는다."""
+    parts = [_cell_lines(c) for c in cells]
+    if any(' | ' in x for p in parts if len(p) > 1 for x in p):
         return [cells]
-    if any(' | ' in x for p in multi for x in p):
+    dated = [d for d in (_date_column(p) for p in parts) if d]
+    if not dated or len({len(d) for d in dated}) != 1:
         return [cells]
-    dated = [p for p in multi if all(_DATE_LINE.search(x) for x in p)]
-    if not dated or any(_RANGE_EDGE.search(x) for p in dated for x in p):
-        return [cells]
-    n = len(multi[0])
-    return [[p[i] if len(p) == n else '\x1f'.join(p) for p in parts] for i in range(n)]
+    n = len(dated[0])
+    cols = [_date_column(p) or p for p in parts]
+    return [[c[i] if len(c) == n else '\x1f'.join(p) for c, p in zip(cols, parts)] for i in range(n)]
 
 
 def expand_spans(rows: list[list[tuple[str, int, int]]]) -> list[list[str]]:
@@ -216,7 +245,8 @@ def _tabs_to_cells(text: str) -> str:
             cells = next(csv.reader(io.StringIO(ln), dialect='excel-tab'))
         except (csv.Error, StopIteration):
             cells = ln.split('\t')
-        out.append(' | '.join(re.sub(r'\s*\n\s*', ' / ', c).strip() for c in cells))
+        cells = [re.sub(r'\s*\n\s*', '\x1f', c).strip() for c in cells]
+        out += [' | '.join(c.replace('\x1f', ' / ') for c in r) for r in split_multiline_row(cells)]
     return '\n'.join(out)
 
 
