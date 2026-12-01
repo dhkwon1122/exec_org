@@ -56,8 +56,8 @@ class _HTMLText(HTMLParser):
             self.skip = max(0, self.skip - 1)
         elif tag in ('td', 'th') and self.tables and self.tables[-1]['cell'] is not None:
             t = self.tables[-1]
-            text = re.sub(r'[^\S\x1f]+', ' ', ''.join(t['cell'])).strip(' \x1f')
-            text = re.sub(r'\s*\x1f[\s\x1f]*', '\x1f', text)  # 칸 안 줄은 표를 다 읽은 뒤 나누거나 ' / ' 로
+            text = re.sub(r'[^\S\x1e\x1f]+', ' ', ''.join(t['cell'])).strip(' \x1f')
+            text = re.sub(r' *\x1f[ \x1f]*', '\x1f', text)  # 칸 안 줄은 표를 다 읽은 뒤 나누거나 ' / ' 로
             t['row'].append((text, *t['span']))
             t['cell'] = None
         elif tag == 'tr' and self.tables and self.tables[-1]['row'] is not None:
@@ -68,11 +68,16 @@ class _HTMLText(HTMLParser):
             t = self.tables.pop()
             if t['row']:
                 t['rows'].append(t['row'])
-            lines = [' | '.join(c.replace('\x1f', ' / ') for c in r)
-                     for row in expand_spans(t['rows']) for r in split_multiline_row(row) if any(r)]
+            lines = []
+            for row in expand_spans(t['rows']):
+                if _is_layout_row(row):  # 표를 담기만 한 틀 칸 (전달 메일·컨플루언스 메일) — 안의 글·표를 줄 그대로
+                    lines += [x.strip() for c in row for x in re.split('[\x1e\x1f]', c) if x.strip()]
+                else:
+                    lines += [' | '.join(re.sub('[\x1e\x1f]+', ' / ', c.strip(' \x1e\x1f')) for c in r)
+                              for r in split_multiline_row(row) if any(r)]
             outer = self._cell()
-            if outer is not None:
-                outer.append('\x1f'.join(lines))
+            if outer is not None:  # 바깥 칸에는 표 줄을 \x1e(표 줄 경계)로 — 바깥이 틀이면 줄로 풀고, 아니면 ' / ' 로
+                outer.append('\x1e' + '\x1e'.join(lines) + '\x1e')
             else:
                 self.out.append('\n' + '\n'.join(lines) + '\n')
         elif tag in self.BLOCK and self._cell() is None:
@@ -97,7 +102,7 @@ def _is_date_line(x: str) -> bool:
 def _cell_lines(cell: str) -> list[str]:
     """칸 안 줄들 — 기간을 두 줄에 걸쳐 쓴 것('11.3 ~' + '11.5', '11.3' + '~ 11.5')은 한 줄로 잇는다."""
     out = []
-    for x in (x.strip() for x in cell.split('\x1f')):
+    for x in (x.strip() for x in re.split('[\x1e\x1f]', cell)):
         if not x:
             continue
         if out and (re.search(r'(~|∼|-|–|부터)\s*$', out[-1]) or re.match(r'\s*(~|∼|까지)', x)):
@@ -118,6 +123,12 @@ def _date_column(lines: list[str]) -> list[str] | None:
         else:
             out[-1] = f'{out[-1]} {x}'
     return out if len(out) >= 2 else None
+
+
+def _is_layout_row(row: list[str]) -> bool:
+    """표가 든 칸이 있고 나머지 칸은 비었거나 역시 표를 담은 행 — 내용 칸이 아니라 화면 틀."""
+    filled = [c for c in row if c.strip(' \x1e\x1f')]
+    return bool(filled) and all('\x1e' in c for c in filled)
 
 
 def split_multiline_row(cells: list[str]) -> list[list[str]]:
