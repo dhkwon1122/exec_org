@@ -87,7 +87,10 @@ class _HTMLText(HTMLParser):
         if self.skip:
             return
         cell = self._cell()
-        (cell if cell is not None else self.out).append(data)
+        if cell is not None:  # 칸 안에서 태그 없이 그냥 줄을 바꿔 적은 것도 칸 안 줄바꿈으로 ('교육⏎연차')
+            cell.append(re.sub(r'[ \t]*[\r\n]+[ \t]*', '\x1f', data))
+        else:
+            self.out.append(data)
 
 
 _DATE_LINE = re.compile(r"^\(?\s*('?\d{2,4}\s*[./\-년]\s*)?\d{1,2}\s*[./월\-]\s*\d{1,2}\s*일?|^\d{1,2}\s*:\s*\d{2}|"

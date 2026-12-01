@@ -477,3 +477,15 @@ def test_table_inside_a_data_cell_stays_in_that_cell():
     from services import mail_text
     html = '<table><tr><td>회의</td><td><table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table></td></tr></table>'
     assert mail_text.html_to_text(html) == '회의 | A | B / C | D'
+
+
+def test_plain_newlines_inside_cells_count_as_line_breaks():
+    from services import absences, mail_text
+    store.create_person('이전무')
+    html = ('<table><tr><th>성명</th><th>직위</th><th>구분</th><th>일정</th></tr><tr>\n<td>이전무</td>\n<td>master</td>\n'
+            '<td>\n교육\n연차\n</td>\n<td>\n11/20 어학교육\n11/22 연차\n</td>\n</tr></table>')
+    assert mail_text.html_to_text(html) == ('성명 | 직위 | 구분 | 일정\n이전무 | master | 교육 | 11/20 어학교육\n'
+                                            '이전무 | master | 연차 | 11/22 연차')
+    rows, _ = absences.extract(mail_text.html_to_text(html), '2026-11-15', '부재 현황')
+    assert [(r['person'], r['kind'], r['start_date']) for r in rows] == [
+        ('이전무', '교육', '2026-11-20'), ('이전무', '휴가', '2026-11-22')]
