@@ -465,8 +465,8 @@ def _run(keys=None, apply: bool = True) -> dict:
         for L in leaders:
             sid = L['source_id']
             p = by_sid.get(sid)
-            if p is None and sid in excluded:  # 리더 명단에서 지운 사람 — 다시 추가하지 않는다
-                continue
+            if sid in excluded and (p is None or (p.role == 'leader' and p.hr_state == 'former')):
+                continue  # 리더 명단에서 뺀 사람 — 다시 추가하거나 지금 리더로 되돌리지 않는다 ('명단으로 되돌리기'로)
             if L['exec'] or (p is not None and p.role != 'leader'):  # 임원 — 임원 불러오기에서, 현황 칸만
                 if p is None:
                     skipped_exec.append(L['name'])

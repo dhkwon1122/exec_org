@@ -2,6 +2,8 @@
 표 칸은 services/leaders.py STATUS_COLUMNS. 칸을 고치면 저장되고 불러오기를 다시 해도 유지된다(과제구분 등).
 '상세'를 누르면 임원과 같은 화면(/people/<id>)에서 기록·경력·평가·리더십진단을 본다.
 엑셀 내보내기는 늘 전체 명단 — 화면의 칸이 기본, 칸·시트를 골라 더해 내려받거나 메일에 첨부한다."""
+from datetime import date
+
 import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
@@ -99,20 +101,20 @@ def layout(**_):
         ], className='g-2 mb-2'),
         dbc.Card(dbc.CardBody([
             html.Div([
-                html.Span([html.I(className='bi bi-clock-history me-1'), '유효일 버전'], className='fw-semibold small me-2'),
-                dbc.Select(id='ld-ver', value='', size='sm', style={'width': '280px'}, className='me-2',
-                           options=[{'label': '지금 현황', 'value': ''}]),
-                dbc.Button([html.I(className='bi bi-download me-1'), '이 버전 엑셀'], id='ld-ver-download', size='sm',
-                           color='secondary', outline=True, className='me-1', style={'display': 'none'}),
-                dbc.Button([html.I(className='bi bi-trash me-1'), '이 버전 지우기'], id='ld-ver-delete', size='sm',
-                           color='danger', outline=True, className='me-3', style={'display': 'none'}),
-                html.Span('지금 현황을', className='small text-muted me-1 ms-auto'),
-                dbc.Input(id='ld-ver-date', type='date', size='sm', style={'width': '150px'}, className='me-1'),
+                html.Span([html.I(className='bi bi-calendar-check me-1'), '기준일'], className='fw-semibold me-2'),
+                dbc.Input(id='ld-date', type='date', size='sm', style={'width': '160px'}, className='me-1',
+                          value=date.today().isoformat(), persistence=True, persistence_type='session'),
+                dbc.Button('오늘', id='ld-today', size='sm', color='secondary', outline=True, className='me-2'),
+                dbc.Select(id='ld-ver', value='', size='sm', style={'width': '260px'}, className='me-2',
+                           options=[{'label': '저장된 기준일로 이동…', 'value': ''}]),
                 dbc.Input(id='ld-ver-note', size='sm', placeholder='메모 (예: 상반기 보임)', style={'width': '170px'},
-                          className='me-1'),
-                dbc.Button('유효일 버전으로 저장', id='ld-ver-save', size='sm', color='primary', outline=True,
-                           title='지금 표를 이 유효일 기준 현황으로 남깁니다 (같은 유효일이 있으면 바꿈). '
-                                 'SAIT 불러오기·엑셀 업로드로 현황이 바뀌면 오늘 날짜 버전이 자동으로 남습니다'),
+                          className='me-1 ms-auto'),
+                dbc.Button('이 기준일로 저장', id='ld-ver-save', size='sm', color='primary', outline=True, className='me-1',
+                           title='보이는 명단을 이 기준일 버전으로 남깁니다 (메모를 바꿀 때도)'),
+                dbc.Button([html.I(className='bi bi-download me-1'), '이 기준일 엑셀'], id='ld-ver-download', size='sm',
+                           color='secondary', outline=True, className='me-1', style={'display': 'none'}),
+                dbc.Button([html.I(className='bi bi-trash me-1'), '이 기준일 버전 지우기'], id='ld-ver-delete', size='sm',
+                           color='danger', outline=True, style={'display': 'none'}),
             ], className='d-flex align-items-center flex-wrap gap-1'),
             html.Div(id='ld-ver-info', className='small mt-2'),
         ], className='py-2'), className='mb-2'),
@@ -121,12 +123,19 @@ def layout(**_):
         html.Div([
             html.Span(id='ld-count', className='small text-muted me-auto'),
             html.Span(id='ld-picked', className='small me-2'),
-            dbc.Button([html.I(className='bi bi-trash me-1'), '삭제'], id='ld-delete', size='sm', color='danger',
-                       outline=True, className='me-1', disabled=True,
-                       title='고른 리더를 명단에서 지웁니다 (임원은 임원 화면에서). 다시 불러와도 생기지 않습니다'),
+            dbc.Button([html.I(className='bi bi-person-dash me-1'), '명단에서 빼기'], id='ld-delete', size='sm',
+                       color='danger', outline=True, className='me-1', disabled=True,
+                       title='고른 사람을 이 기준일 명단에서 뺍니다 — 사람·기록은 지우지 않고, 다른 기준일 명단도 그대로. '
+                             '아래 "명단에 넣기"로 되돌릴 수 있습니다'),
             dcc.ConfirmDialog(id='ld-delete-confirm'),
             dbc.Button([html.I(className='bi bi-file-earmark-excel me-1'), '엑셀 내보내기'], id='lx-open', size='sm',
-                       color='primary', title='전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서'),
+                       color='primary', title='오늘 기준 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서'),
+        ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
+        html.Div([
+            dcc.Dropdown(id='ld-add-person', multi=True, placeholder='명단에 넣을 사람 (빠진 리더·지난 리더·임원)',
+                         style={'minWidth': '360px'}, className='me-2'),
+            dbc.Button([html.I(className='bi bi-person-plus me-1'), '명단에 넣기'], id='ld-add-go', size='sm',
+                       color='secondary', outline=True),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
         dash_table.DataTable(
             id='ld-table', data=[], row_selectable='multi', selected_row_ids=[], page_action='none', editable=True,
@@ -159,32 +168,50 @@ def _row(r: dict) -> dict:
     return {**{c: r[c] for c in leaders.STATUS_COLUMNS}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0}
 
 
+def _is_today(day: str | None) -> bool:
+    return not day or day == date.today().isoformat()
+
+
+def _columns(live: bool) -> list[dict]:
+    """오늘 기준(실시간)에서는 사번으로 읽는 칸을 잠그고, 지난·앞 기준일 버전에서는 계산 칸(보직 수행기간)만 잠근다."""
+    locked = leaders.FROM_DB if live else leader_versions.SKIP_COMPARE
+    return [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in leaders.STATUS_COLUMNS] \
+        + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}]
+
+
 def _version_row(r: dict) -> dict:
     pid = r.get('person_id')
     return {**{c: r.get(c, '') for c in leaders.STATUS_COLUMNS}, _LINK: f'[열기](/people/{pid})' if pid else '',
-            'id': f"v{pid or r.get('사원번호')}", 'former': 0}
+            'id': leader_versions.row_key(r), 'former': 0}
 
 
-@callback(Output('ld-table', 'data'), Output('ld-count', 'children'), Output('ld-table', 'editable'),
-          Output('ld-table', 'row_selectable'),
-          Input('ld-q', 'value'), Input('ld-former', 'value'), Input('ld-refresh', 'data'), Input('ld-ver', 'value'))
-def render(q, former, _, ver):
-    if ver:  # 지난 버전 — 그때 표 그대로 (고칠 수 없음)
-        v = leader_versions.get(ver)
-        if v is None:
-            return [], '버전을 찾을 수 없습니다.', False, False
+@callback(Output('ld-table', 'data'), Output('ld-count', 'children'), Output('ld-table', 'columns'),
+          Output('ld-table', 'selected_row_ids', allow_duplicate=True), Output('ld-table', 'selected_rows'),
+          Input('ld-q', 'value'), Input('ld-former', 'value'), Input('ld-refresh', 'data'), Input('ld-date', 'value'),
+          prevent_initial_call='initial_duplicate')
+def render(q, former, _, day):
+    """표를 다시 그리면 고른 줄도 비운다 (줄 번호·id 가 어긋나지 않게)."""
+    return (*_render(q, former, day), [])
+
+
+def _render(q, former, day):
+    if not _is_today(day):  # 기준일 명단 — 그날 버전(없으면 그 전 버전·지금 현황을 가져와 보여 줌)
+        try:
+            rows, _src = leader_versions.rows_for(day)
+        except ValueError as e:
+            return [], str(e), _columns(False), []
         words = [w.lower() for w in (q or '').split()]
-        rows = [r for r in v['rows'] if all(any(w in str(x).lower() for x in r.values()) for w in words)]
-        return [_version_row(r) for r in rows], f"{v['valid_date']} 유효일 버전 · {len(rows)}명 (읽기 전용)", False, False
+        rows = [r for r in rows if all(any(w in str(x).lower() for x in r.values()) for w in words)]
+        return [_version_row(r) for r in rows], f'{day} 기준 {len(rows)}명', _columns(False), []
     rows = leaders.list_status(q or '', include_former=bool(former))
     if not rows:
         hint = ' — "People in SAIT에서 불러오기"나 "직접 추가"로 리더를 넣으세요.' if not q else ''
-        return [], '리더가 없습니다' + hint, True, 'multi'
+        return [], '리더가 없습니다' + hint, _columns(True), []
     kinds: dict[str, int] = {}
     for r in rows:
         kinds[r['직책구분'] or '-'] = kinds.get(r['직책구분'] or '-', 0) + 1
-    return ([_row(r) for r in rows], f"{len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')',
-            True, 'multi')
+    return ([_row(r) for r in rows], f"오늘 기준 {len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')',
+            _columns(True), [])
 
 
 def _diff_view(d: dict, title: str):
@@ -200,86 +227,126 @@ def _diff_view(d: dict, title: str):
     return html.Details([html.Summary(f"{title}: {leader_versions.summary(d)}"), html.Ul(items, className='mb-0 mt-1')])
 
 
-@callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'), Output('ld-ver-download', 'style'),
-          Output('ld-ver-delete', 'style'), Output('ld-ver-date', 'value'),
-          Input('ld-refresh', 'data'), Input('ld-ver', 'value'), State('ld-ver-date', 'value'))
-def versions(_, ver, day):
-    """버전 고르기 목록과 비교 — 지난 버전이면 그 직전 버전과, 지금 현황이면 마지막 버전과."""
-    from datetime import date
+@callback(Output('ld-ver', 'options'), Output('ld-ver', 'value'), Output('ld-ver-info', 'children'),
+          Output('ld-ver-download', 'style'), Output('ld-ver-delete', 'style'), Output('ld-ver-save', 'style'),
+          Output('ld-add-person', 'options'), Output('ld-add-person', 'value'), Output('ld-former', 'disabled'),
+          Input('ld-refresh', 'data'), Input('ld-date', 'value'))
+def versions(_, day):
+    """기준일 안내 — 그날 버전인지·가져온 것인지, 직전 버전과의 비교, 명단에 넣을 수 있는 사람."""
     vs = leader_versions.list_versions()
-    opts = [{'label': '지금 현황', 'value': ''}] + [
-        {'label': f"{v['valid_date']} 유효 · {v['count']}명" + (f" · {v['note']}" if v['note'] else ''),
+    opts = [{'label': '저장된 기준일로 이동…', 'value': ''}] + [
+        {'label': f"{v['valid_date']} · {v['count']}명" + (f" · {v['note']}" if v['note'] else ''),
          'value': v['valid_date']} for v in vs]
     hide, show = {'display': 'none'}, {}
-    day = day or date.today().isoformat()
-    if ver:
-        v = leader_versions.get(ver)
-        if v is None:
-            return opts, '', hide, hide, day
-        head = html.Div(f"{v['valid_date']} 유효 버전 — 저장 {v['saved_at']} {v['saved_by']}".rstrip()
-                        + (f" · {v['note']}" if v['note'] else ''), className='text-muted')
-        prev = leader_versions.previous(ver)
-        cmp = _diff_view(leader_versions.diff(prev['rows'], v['rows']), f"직전 버전({prev['valid_date']})과 비교") if prev \
-            else html.Div('처음 버전입니다.', className='text-muted')
-        return opts, [head, cmp], show, show, day
-    if not vs:
-        return opts, html.Div('저장한 버전이 없습니다 — 유효일을 고르고 "유효일 버전으로 저장"을 누르면 지금 현황이 남습니다.',
-                              className='text-muted'), hide, hide, day
-    last = leader_versions.get(vs[0]['valid_date'])
-    cmp = _diff_view(leader_versions.diff(last['rows'], leader_versions.current_rows()),
-                     f"마지막 버전({last['valid_date']}) 이후 바뀐 점")
-    return opts, cmp, hide, hide, day
+    if _is_today(day):
+        today = date.today().isoformat()
+        head = html.Div('오늘 기준 — 지금 명단입니다. 칸을 고치거나 사람을 빼고 넣으면 바로 저장되고, 오늘 날짜 버전에도 남습니다. '
+                        '지난·앞으로의 명단은 기준일을 바꿔서 고치세요.', className='text-muted')
+        last = leader_versions.previous(today)  # 오늘 버전은 지금 명단을 따라가므로 그 전 기준일과
+        cmp = _diff_view(leader_versions.diff(last['rows'], leader_versions.current_rows()),
+                         f"{last['valid_date']} 기준 버전과 비교") if last else None
+        former = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if '지난 리더' in c['label']]
+        return opts, '', [head, cmp], hide, hide, hide, former, [], False
+    try:
+        rows, src = leader_versions.rows_for(day)
+    except ValueError as e:
+        return opts, '', html.Div(str(e), className='text-danger'), hide, hide, hide, [], [], True
+    if src == 'version':
+        v = leader_versions.get(day)
+        head = html.Div(f"{day} 기준 버전 — 저장 {v['saved_at']} {v['saved_by']}".rstrip()
+                        + (f" · {v['note']}" if v['note'] else '') + '. 칸을 고치거나 사람을 빼고 넣으면 이 버전에 바로 저장됩니다.',
+                        className='text-muted')
+    elif src.startswith('from:'):
+        head = html.Div([html.B(f'{day} 기준 버전이 아직 없습니다'), f' — {src[5:]} 기준 명단을 보여 줍니다. 고치거나 '
+                         '"이 기준일로 저장"을 누르면 이 날짜 버전이 생깁니다 (가져온 버전은 그대로).'], className='text-warning')
+    else:
+        head = html.Div([html.B(f'{day} 기준 버전이 아직 없습니다'), ' — 저장된 버전이 없어 지금 명단을 보여 줍니다. 고치거나 '
+                         '"이 기준일로 저장"을 누르면 이 날짜 버전이 생깁니다.'], className='text-warning')
+    prev = leader_versions.previous(day)
+    cmp = _diff_view(leader_versions.diff(prev['rows'], rows), f"직전 기준일({prev['valid_date']})과 비교") if prev else None
+    have = {leader_versions.row_key(r) for r in rows}
+    adds = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if str(c['id']) not in have]
+    exact = src == 'version'
+    return (opts, '', [head, cmp], show if exact else hide, show if exact else hide, show, adds, [], True)
+
+
+@callback(Output('ld-date', 'value'), Input('ld-ver', 'value'), Input('ld-today', 'n_clicks'),
+          prevent_initial_call=True)
+def jump(ver, today):
+    if ctx.triggered_id == 'ld-today':
+        return date.today().isoformat() if today else no_update
+    return ver or no_update
 
 
 @callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
           Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
-          Output('ld-ver', 'value'),
-          Input('ld-ver-save', 'n_clicks'), Input('ld-ver-delete', 'n_clicks'),
-          State('ld-ver-date', 'value'), State('ld-ver-note', 'value'), State('ld-ver', 'value'),
+          Input('ld-ver-save', 'n_clicks'), Input('ld-ver-delete', 'n_clicks'), Input('ld-add-go', 'n_clicks'),
+          State('ld-date', 'value'), State('ld-ver-note', 'value'), State('ld-add-person', 'value'),
           State('ld-refresh', 'data'), prevent_initial_call=True)
-def keep_version(_s, _d, day, note, ver, r):
+def keep_version(_s, _d, _a, day, note, add_ids, r):
+    """이 기준일로 저장 · 이 기준일 버전 지우기 · 명단에 넣기."""
     nu = no_update
     if not (ctx.triggered and ctx.triggered[0]['value']):
-        return (nu,) * 5
-    if ctx.triggered_id == 'ld-ver-delete':
-        if not ver:
-            return (nu,) * 5
-        leader_versions.delete(ver)
-        return f'{ver} 유효일 버전을 지웠습니다.', True, 'secondary', (r or 0) + 1, ''
+        return (nu,) * 4
+    trig, by = ctx.triggered_id, auth.current_name()
     try:
-        v = leader_versions.save(day or '', by=auth.current_name(), note=note or '')
+        if trig == 'ld-add-go':
+            if not add_ids:
+                return '명단에 넣을 사람을 고르세요.', True, 'warning', nu
+            if _is_today(day):
+                names = leaders.restore_to_roster(add_ids)
+                leader_versions.save_if_changed(by=by, note='화면에서 고침')
+                return f"명단으로 되돌렸습니다: {', '.join(names)}", True, 'success', (r or 0) + 1
+            v = leader_versions.add(day, add_ids, by=by)
+            return f"{day} 기준 명단에 넣었습니다 ({v['count']}명).", True, 'success', (r or 0) + 1
+        if trig == 'ld-ver-delete':
+            leader_versions.delete(day)
+            return f'{day} 기준 버전을 지웠습니다 (사람·기록은 그대로).', True, 'secondary', (r or 0) + 1
+        v = leader_versions.keep(day, by=by, note=note or '')
+        return f"{v['valid_date']} 기준 버전으로 저장했습니다 ({v['count']}명).", True, 'success', (r or 0) + 1
     except ValueError as e:
-        return str(e), True, 'warning', nu, nu
-    return (f"지금 현황 {v['count']}명을 {v['valid_date']} 유효일 버전으로 저장했습니다.", True, 'success',
-            (r or 0) + 1, nu)
+        return str(e), True, 'warning', nu
 
 
-@callback(Output('ld-ver-dl', 'data'), Input('ld-ver-download', 'n_clicks'), State('ld-ver', 'value'),
+@callback(Output('ld-ver-dl', 'data'), Input('ld-ver-download', 'n_clicks'), State('ld-date', 'value'),
           prevent_initial_call=True)
-def download_version(n, ver):
-    v = leader_versions.get(ver) if n and ver else None
+def download_version(n, day):
+    v = leader_versions.get(day) if n and day else None
     if v is None:
         return no_update
     return dcc.send_bytes(leader_versions.export_xlsx(v), leader_versions.export_filename(v))
 
 
-@callback(Output('ld-saved', 'children'), Input('ld-table', 'data_timestamp'), State('ld-table', 'data'),
-          State('ld-table', 'data_previous'), prevent_initial_call=True)
-def save_edit(_ts, rows, prev):
-    """사람이 칸을 고쳤을 때만(data_timestamp — 표를 새로 그릴 때는 바뀌지 않음) 바뀐 칸을 저장."""
+@callback(Output('ld-saved', 'children'), Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('ld-table', 'data_timestamp'), State('ld-table', 'data'),
+          State('ld-table', 'data_previous'), State('ld-date', 'value'), State('ld-refresh', 'data'),
+          prevent_initial_call=True)
+def save_edit(_ts, rows, prev, day, r):
+    """사람이 칸을 고쳤을 때만(data_timestamp — 표를 새로 그릴 때는 바뀌지 않음) 바뀐 칸을 저장.
+    오늘 기준이면 사람의 현황 칸에(오늘 버전도 맞춤), 다른 기준일이면 그 기준일 버전에."""
     if not prev or not rows:
-        return no_update
-    before = {r['id']: r for r in prev}
-    saved = []
-    for r in rows:
-        old = before.get(r['id'])
+        return no_update, no_update
+    before = {x['id']: x for x in prev}
+    saved, by = [], auth.current_name()
+    fresh = not _is_today(day) and leader_versions.get(day) is None  # 이 기준일 버전이 처음 생긴다 → 안내를 다시
+    for row in rows:
+        r_ = row
+        old = before.get(r_['id'])
         if old is None:
             continue
         for c in leaders.STATUS_COLUMNS:
-            if (r.get(c) or '') != (old.get(c) or ''):
-                leaders.save_status(r['id'], c, r.get(c) or '')
-                saved.append(f"{r.get('성명') or ''} {c}")
-    return f"저장했습니다: {', '.join(saved)}" if saved else no_update
+            if (r_.get(c) or '') != (old.get(c) or ''):
+                if _is_today(day):
+                    leaders.save_status(r_['id'], c, r_.get(c) or '')
+                else:
+                    leader_versions.edit_cell(day, r_['id'], c, r_.get(c) or '', by=by)
+                saved.append(f"{r_.get('성명') or ''} {c}")
+    if saved and _is_today(day):
+        leader_versions.save_if_changed(by=by, note='화면에서 고침')
+    where = '' if _is_today(day) else f' ({day} 기준)'
+    if not saved:
+        return no_update, no_update
+    return f"저장했습니다{where}: {', '.join(saved)}", ((r or 0) + 1 if fresh else no_update)
 
 
 @callback(Output('ld-delete', 'disabled'), Input('ld-table', 'selected_row_ids'))
@@ -289,35 +356,39 @@ def can_delete(ids):
 
 @callback(Output('ld-delete-confirm', 'displayed'), Output('ld-delete-confirm', 'message'),
           Input('ld-delete', 'n_clicks'), State('ld-table', 'selected_row_ids'), State('ld-table', 'data'),
-          prevent_initial_call=True)
-def ask_delete(n, ids, rows):
+          State('ld-date', 'value'), prevent_initial_call=True)
+def ask_delete(n, ids, rows, day):
     if not n or not ids:
         return no_update, no_update
     names = [r['성명'] for r in rows or [] if r['id'] in set(ids)]
     shown = ', '.join(names[:10]) + (f' 외 {len(names) - 10}명' if len(names) > 10 else '')
-    return True, (f'{len(names)}명을 리더 명단에서 지울까요?\n{shown}\n\n'
-                  '기록·경력·평가도 이 사람 화면에서 함께 사라집니다(여러 사람·업무에 걸친 기록은 그대로). '
-                  'People in SAIT 에서 다시 불러와도 생기지 않고, 같은 사번으로 "직접 추가"하면 다시 넣을 수 있습니다.')
+    when = '오늘 기준 명단' if _is_today(day) else f'{day} 기준 명단'
+    return True, (f'{len(names)}명을 {when}에서 뺄까요?\n{shown}\n\n'
+                  '사람과 기록·경력·평가는 지우지 않고, 다른 기준일 명단도 그대로입니다. '
+                  '"명단에 넣기"로 언제든 되돌릴 수 있습니다.')
 
 
 @callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
           Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
           Output('ld-table', 'selected_row_ids'),
           Input('ld-delete-confirm', 'submit_n_clicks'), State('ld-table', 'selected_row_ids'),
-          State('ld-refresh', 'data'), prevent_initial_call=True)
-def delete(n, ids, r):
+          State('ld-date', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
+def delete(n, ids, day, r):
     if not n or not ids:
         return (no_update,) * 5
-    res = leaders.delete_leaders(ids, by=auth.current_name())
+    by = auth.current_name()
+    if not _is_today(day):
+        v = leader_versions.remove(day, ids, by=by)
+        return f"{day} 기준 명단에서 {len(ids)}명을 뺐습니다 (남은 {v['count']}명).", True, 'success', (r or 0) + 1, []
+    res = leaders.remove_from_roster(ids, by=by)
+    leader_versions.save_if_changed(by=by, note='화면에서 고침')
     parts = []
-    if res['deleted']:
-        parts.append(f"{len(res['deleted'])}명을 지웠습니다: {', '.join(res['deleted'][:10])}")
+    if res['removed']:
+        parts.append(f"{len(res['removed'])}명을 오늘 명단에서 뺐습니다(지난 리더로 — '명단에 넣기'로 되돌림): "
+                     + ', '.join(res['removed'][:10]))
     if res['execs']:
-        parts.append(f"임원은 지우지 않았습니다(임원 화면에서): {', '.join(res['execs'])}")
-    for name, why in res['blocked']:
-        parts.append(f'{name} — {why}')
-    color = 'success' if res['deleted'] and not res['blocked'] else 'warning'
-    return html.Div([html.Div(x) for x in parts]), True, color, (r or 0) + 1, []
+        parts.append(f"임원은 임원 목록을 따릅니다(임원 화면에서): {', '.join(res['execs'])}")
+    return html.Div([html.Div(x) for x in parts]), True, 'success' if res['removed'] else 'warning', (r or 0) + 1, []
 
 
 @callback(Output('ld-picked', 'children'), Input('ld-table', 'selected_row_ids'))

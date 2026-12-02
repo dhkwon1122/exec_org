@@ -433,3 +433,50 @@ def test_save_if_changed_keeps_one_version_a_day():
     leaders.save_status(a['id'], '과제구분', '선행')
     v = leader_versions.save_if_changed(note='엑셀 업로드')
     assert v['note'] == '엑셀 업로드' and len(leader_versions.list_versions()) == 1  # 오늘 버전을 바꿈
+
+
+def test_roster_removal_keeps_people_and_can_be_undone():
+    from services import leader_sync, leaders, store
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    store.create_person('나리더', role='leader', source_id='L2')
+    h = store.add_history(None, '가리더 면담', '동향', person_ids=[a['id']])
+    r = leaders.remove_from_roster([a['id']], by='나')
+    assert r['removed'] == ['가리더']
+    p = store.get_person(a['id'])
+    assert p is not None and p['hr_state'] == 'former' and store.get_history(h['id'])['people'][0]['id'] == a['id']
+    assert [x['성명'] for x in leaders.list_status()] == ['나리더']
+    assert '가리더' in [x['성명'] for x in leaders.list_status(include_former=True)]
+    assert 'L1' in leaders.excluded_sids()
+    assert leaders.restore_to_roster([a['id']]) == ['가리더']
+    assert store.get_person(a['id'])['hr_state'] == 'current' and 'L1' not in leaders.excluded_sids()
+    assert sorted(x['성명'] for x in leaders.list_status()) == ['가리더', '나리더']
+
+
+def test_edit_roster_by_reference_date():
+    from services import leader_versions, leaders, store
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    b = store.create_person('나리더', role='leader', source_id='L2')
+    # 버전이 없으면 지금 명단을 가져와 보여 주고, 고치면 그 기준일 버전이 생긴다
+    rows, src = leader_versions.rows_for('2026-03-01')
+    assert src == 'live' and len(rows) == 2 and leader_versions.get('2026-03-01') is None
+    leader_versions.edit_cell('2026-03-01', str(a['id']), '과제구분', '선행')
+    assert leader_versions.rows_for('2026-03-01')[1] == 'version'
+    # 그 뒤 기준일은 전 버전을 가져온다 — 거기서 사람을 빼도 3월 버전·사람은 그대로
+    rows, src = leader_versions.rows_for('2026-07-01')
+    assert src == 'from:2026-03-01' and next(r for r in rows if r['성명'] == '가리더')['과제구분'] == '선행'
+    v = leader_versions.remove('2026-07-01', [str(b['id'])])
+    assert v['count'] == 1 and leader_versions.get('2026-03-01')['count'] == 2 and store.get_person(b['id'])
+    # 빠졌던 사람을 그 기준일 명단에 다시 넣기 — 가장 가까운 지난 버전의 줄로
+    leader_versions.add('2026-07-01', [b['id']])
+    assert sorted(r['성명'] for r in leader_versions.get('2026-07-01')['rows']) == ['가리더', '나리더']
+    # 계산 칸은 못 고치고, 명단에 없는 사람 칸도 못 고친다
+    with pytest.raises(ValueError):
+        leader_versions.edit_cell('2026-07-01', str(a['id']), '보직 수행기간', '3년')
+    leader_versions.remove('2026-07-01', [str(b['id'])])
+    with pytest.raises(ValueError, match='명단에 없습니다'):
+        leader_versions.edit_cell('2026-07-01', str(b['id']), '과제구분', 'x')
+    # 보직 수행기간은 기준일로 계산
+    leader_versions.edit_cell('2026-07-01', str(a['id']), '보직 수행시작일', '2025.7.1')
+    r = leader_versions.get('2026-07-01')['rows'][0]
+    assert (r['보직 수행시작일'], r['보직 수행기간']) == ('2025-07-01', '1.0년')
+    assert {c['id'] for c in leaders.people_choices()} == {a['id'], b['id']}

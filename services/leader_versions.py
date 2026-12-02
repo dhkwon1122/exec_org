@@ -101,6 +101,95 @@ def delete(valid_date: str) -> None:
             s.commit()
 
 
+# ── 기준일 편집 — 기준일을 먼저 고르고 그날 명단·칸을 고친다 ────────────────────
+
+def rows_for(day: str) -> tuple[list[dict], str]:
+    """기준일의 현황 → (줄, 어디서 왔나). 'version' = 그날 버전, 'from:YYYY-MM-DD' = 그 전 버전을 가져옴,
+    'live' = 버전이 없어 지금 현황을 가져옴. 그날 버전이 없을 때 고치면 가져온 줄로 그날 버전을 만든다."""
+    day = _check_date(day)
+    v = get(day)
+    if v is not None:
+        return v['rows'], 'version'
+    base = as_of(day)
+    if base is not None:
+        return [_with_tenure(r, day) for r in base['rows']], f"from:{base['valid_date']}"
+    return current_rows(day), 'live'
+
+
+def _with_tenure(r: dict, day: str) -> dict:
+    start = r.get('보직 수행시작일') or ''
+    return {**r, '보직 수행기간': leaders.tenure_years(start, today=date.fromisoformat(day)) if start else ''}
+
+
+def _edit(day: str, by: str, change, note: str = '') -> dict:
+    rows, src = rows_for(day)
+    rows = [dict(r) for r in rows]
+    change(rows)
+    prev = get(day)
+    return save(day, by=by, note=note or (prev['note'] if prev else '화면에서 고침'), rows=rows)
+
+
+def row_key(r: dict) -> str:
+    return str(r.get('person_id') or '') or str(r.get('사원번호') or '')
+
+
+def edit_cell(day: str, key: str, column: str, value: str, by: str = '') -> dict:
+    """기준일 버전의 한 칸을 고친다 (그날 버전이 없으면 가져온 줄로 만든 뒤). 보직 수행기간은 시작일로 계산."""
+    if column not in leaders.STATUS_COLUMNS or column in SKIP_COMPARE:
+        raise ValueError(f'고칠 수 없는 칸입니다: {column}')
+    value = str(value if value is not None else '').strip()
+    if column == '보직 수행시작일':
+        value = leaders.norm_start_date(value)
+
+    def change(rows):
+        for i, r in enumerate(rows):
+            if row_key(r) == str(key):
+                rows[i] = _with_tenure({**r, column: value}, day)
+                return
+        raise ValueError('그 사람이 이 기준일 명단에 없습니다.')
+    return _edit(day, by, change)
+
+
+def remove(day: str, keys: list, by: str = '') -> dict:
+    """기준일 명단에서 뺀다 — 그날 버전에서만 빠지고 사람·다른 날짜 버전은 그대로."""
+    keys = {str(k) for k in keys or []}
+    return _edit(day, by, lambda rows: rows.__setitem__(slice(None), [r for r in rows if row_key(r) not in keys]))
+
+
+def _row_of(person_id: int, day: str) -> dict | None:
+    """명단에 넣을 줄 — 그날 이전 버전 중 가장 최근에 이 사람이 있던 줄, 없으면 이후 버전, 그래도 없으면 지금 현황."""
+    vs = list_versions()
+    before = [v for v in vs if v['valid_date'] <= day]
+    after = sorted([v for v in vs if v['valid_date'] > day], key=lambda v: v['valid_date'])
+    for v in before + after:
+        for r in get(v['valid_date'])['rows']:
+            if str(r.get('person_id')) == str(person_id):
+                return _with_tenure(r, day)
+    r = leaders.status_row(int(person_id))
+    return _with_tenure(r, day) if r else None
+
+
+def add(day: str, person_ids: list, by: str = '') -> dict:
+    """기준일 명단에 사람을 넣는다 (이미 있으면 그대로)."""
+    def change(rows):
+        have = {row_key(r) for r in rows}
+        for pid in person_ids or []:
+            if str(pid) in have:
+                continue
+            r = _row_of(int(pid), day)
+            if r is None:
+                raise ValueError('사람을 찾을 수 없습니다.')
+            rows.append(r)
+            have.add(str(pid))
+    return _edit(day, by, change)
+
+
+def keep(day: str, by: str = '', note: str = '') -> dict:
+    """보이는 그대로(가져온 줄이면 그 줄로) 기준일 버전을 저장."""
+    rows, _ = rows_for(day)
+    return save(day, by=by, note=note, rows=rows)
+
+
 def _key(r: dict) -> str:
     return str(r.get('사원번호') or '') or f"id:{r.get('person_id')}"
 
