@@ -62,6 +62,8 @@ app = dash.Dash(
     suppress_callback_exceptions=True,
     title='업무 기록',
 )
+app.index_string = app.index_string.replace('{%favicon%}',
+    '<link rel="icon" type="image/svg+xml" href="/assets/brand-mark.svg">')
 server = app.server
 
 # 리버스 프록시(deploy/nginx.conf)가 정확히 N홉 앞에 있을 때만 TRUSTED_PROXY_COUNT=N 으로 켠다 —
@@ -160,9 +162,9 @@ def _no_cache(resp):
 
 _LOGIN_HTML = '''<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>업무 기록 · 로그인</title>
-<link rel="stylesheet" href="{css}"><link rel="stylesheet" href="/assets/style.css"></head>
+<link rel="icon" type="image/svg+xml" href="/assets/brand-mark.svg"><link rel="stylesheet" href="{css}"><link rel="stylesheet" href="/assets/style.css"></head>
 <body><div class="login-wrap"><div class="login-card">
-<div class="d-flex align-items-center gap-2 mb-1"><span class="app-brand-mark">&#10003;</span>
+<div class="d-flex align-items-center gap-2 mb-1"><span class="app-brand-mark"><img src="/assets/brand-mark.svg" width="32" height="32" alt=""></span>
 <h4 class="mb-0">업무 기록</h4></div><p class="text-muted small mb-4">{hint}</p>
 {error}
 {body}
@@ -354,7 +356,7 @@ def _sidebar():
         links.append(dbc.NavLink([html.I(className=f'bi {icon}', **{'aria-hidden': 'true'}), html.Span(label), count], href=href,
                                  active=False, id=f'nav-{active}'))
     return html.Aside([
-        html.A([html.Span(html.I(className='bi bi-check2'), className='app-brand-mark'), html.Span('업무 기록')],
+        html.A([html.Span(html.Img(src='/assets/brand-mark.svg', alt='', width=32, height=32), className='app-brand-mark'), html.Span('업무 기록')],
                href='/', className='app-brand'),
         html.Button([html.I(className='bi bi-list me-1'), '메뉴'], id='nav-toggle',
                    className='btn btn-outline-secondary mobile-nav-toggle', **{'aria-label': '전체 메뉴', 'aria-expanded': 'false'}),
