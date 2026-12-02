@@ -103,7 +103,7 @@ def layout(**_):
             html.Div([
                 html.Span([html.I(className='bi bi-calendar-check me-1'), '기준일'], className='fw-semibold me-2'),
                 dbc.Input(id='ld-date', type='date', size='sm', style={'width': '160px'}, className='me-1',
-                          value=date.today().isoformat(), persistence=True, persistence_type='session'),
+                          value=date.today().isoformat()),  # 처음에는 늘 오늘 = 지금까지 고친 최신 현황
                 dbc.Button('오늘', id='ld-today', size='sm', color='secondary', outline=True, className='me-2'),
                 dbc.Select(id='ld-ver', value='', size='sm', style={'width': '260px'}, className='me-2',
                            options=[{'label': '저장된 기준일로 이동…', 'value': ''}]),
@@ -227,7 +227,7 @@ def _diff_view(d: dict, title: str):
     return html.Details([html.Summary(f"{title}: {leader_versions.summary(d)}"), html.Ul(items, className='mb-0 mt-1')])
 
 
-@callback(Output('ld-ver', 'options'), Output('ld-ver', 'value'), Output('ld-ver-info', 'children'),
+@callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'),
           Output('ld-ver-download', 'style'), Output('ld-ver-delete', 'style'), Output('ld-ver-save', 'style'),
           Output('ld-add-person', 'options'), Output('ld-add-person', 'value'), Output('ld-former', 'disabled'),
           Input('ld-refresh', 'data'), Input('ld-date', 'value'))
@@ -246,11 +246,11 @@ def versions(_, day):
         cmp = _diff_view(leader_versions.diff(last['rows'], leader_versions.current_rows()),
                          f"{last['valid_date']} 기준 버전과 비교") if last else None
         former = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if '지난 리더' in c['label']]
-        return opts, '', [head, cmp], hide, hide, hide, former, [], False
+        return opts, [head, cmp], hide, hide, hide, former, [], False
     try:
         rows, src = leader_versions.rows_for(day)
     except ValueError as e:
-        return opts, '', html.Div(str(e), className='text-danger'), hide, hide, hide, [], [], True
+        return opts, html.Div(str(e), className='text-danger'), hide, hide, hide, [], [], True
     if src == 'version':
         v = leader_versions.get(day)
         head = html.Div(f"{day} 기준 버전 — 저장 {v['saved_at']} {v['saved_by']}".rstrip()
@@ -267,15 +267,16 @@ def versions(_, day):
     have = {leader_versions.row_key(r) for r in rows}
     adds = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if str(c['id']) not in have]
     exact = src == 'version'
-    return (opts, '', [head, cmp], show if exact else hide, show if exact else hide, show, adds, [], True)
+    return (opts, [head, cmp], show if exact else hide, show if exact else hide, show, adds, [], True)
 
 
-@callback(Output('ld-date', 'value'), Input('ld-ver', 'value'), Input('ld-today', 'n_clicks'),
+@callback(Output('ld-date', 'value'), Output('ld-ver', 'value'), Input('ld-ver', 'value'), Input('ld-today', 'n_clicks'),
           prevent_initial_call=True)
 def jump(ver, today):
+    """저장된 기준일로 이동 · 오늘 — 고르기 칸은 다시 비운다 (같은 콜백 안에서만 — 서로 부르는 고리가 생기지 않게)."""
     if ctx.triggered_id == 'ld-today':
-        return date.today().isoformat() if today else no_update
-    return ver or no_update
+        return (date.today().isoformat(), no_update) if today else (no_update, no_update)
+    return (ver, '') if ver else (no_update, no_update)
 
 
 @callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
