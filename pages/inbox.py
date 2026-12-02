@@ -4,9 +4,9 @@ import re
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, dash_table, dcc, html, no_update
+from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, dash_table, dcc, html, no_update, Patch
 
-from components import absence_ui, doc_ui, sched_edit, ui
+from components import absence_ui, doc_ui, row_form, sched_edit, ui
 from services import (absences, auth, db, doc_versions, doc_worker, embed, llm, mail_categories, mail_series,
                       mail_threads, mailbox, outbox, schedule_records, schedules, store)
 
@@ -21,6 +21,30 @@ FILTERS = [('review', '확인 필요'), ('auto', '자동 처리'), ('done', '처
 def _task_options():
     return [{'label': ('[추적] ' if t['status'] == store.TRACKING else '') + f"#{t['id']} {t['title']}", 'value': t['id']}
             for t in store.list_tasks(status=store.ACTIVE_STATUSES)]
+
+
+def _user_names() -> list[str]:
+    try:
+        from services import users
+        return [u.get('display_name') or u.get('user_id') for u in users.list_users()]
+    except Exception:  # noqa: BLE001 — 사용자 목록을 못 읽어도 직접 적으면 된다
+        return []
+
+
+# 줄 고치기 칸 (components/row_form.py) — 표 칸 대신 입력 칸에서 고르고 적는다
+TASK_FIELDS = [
+    {'id': 'title', 'label': '업무', 'required': True, 'md': 6},
+    {'id': 'due', 'label': '기한', 'type': 'date', 'md': 2},
+    {'id': 'assignee', 'label': '담당 (쉼표로 여러 명)', 'md': 4, 'suggest': _user_names},
+]
+PERSON_FORM = [
+    {'id': 'person', 'label': '임원', 'required': True, 'md': 3,
+     'suggest': lambda: [p['name'] for p in store.list_people(order='rank', role='all')]},
+    {'id': 'field', 'label': '항목', 'md': 2, 'suggest': lambda: list(mailbox.PERSON_FIELDS),
+     'placeholder': '직위·소속·별칭·메모 등'},
+    {'id': 'value', 'label': '새 값', 'required': True, 'md': 4},
+    {'id': 'reason', 'label': '근거', 'md': 3},
+]
 
 
 def _tracking_hint(mail_id: int, task_id) -> list:
@@ -165,20 +189,21 @@ def layout(mail=None, q=None, **_):
                              html.Span(id='ib-task-done', className='ms-2')], className='mt-3'),
                     dbc.Row([
                         dbc.Col(dcc.Dropdown(id='ib-parent', placeholder='상위 업무 (비우면 최상위 업무)'), md=8),
-                        dbc.Col(dbc.Button([html.I(className='bi bi-plus me-1'), '줄 추가'], id='ib-task-add',
-                                           size='sm', color='secondary', outline=True), md=4),
                     ], className='g-2 mb-1'),
                     html.Div(id='ib-parent-hint', className='small mb-2'),
                     html.Div(id='ib-tasks-edited'),
+                    row_form.editor('ib-tasks', TASK_FIELDS, add_label='업무 추가'),
                     dash_table.DataTable(id='ib-tasks', editable=True, row_deletable=True, data=[],
-                                         columns=[{'name': '업무', 'id': 'title'}, {'name': '기한(YYYY-MM-DD)', 'id': 'due'},
+                                         columns=[row_form.EDIT_COLUMN,
+                                                  {'name': '등록', 'id': 'reg', 'editable': False},
+                                                  {'name': '업무', 'id': 'title'}, {'name': '기한(YYYY-MM-DD)', 'id': 'due'},
                                                   {'name': '담당 (쉼표로 여러 명)', 'id': 'assignee'}],
-                                         style_cell=cell),
+                                         style_cell=cell, style_data_conditional=[row_form.EDIT_STYLE]),
                     html.Div([
                         dbc.Button([html.I(className='bi bi-check2 me-1'), '업무로 등록'], id='ib-task-create',
                                    color='primary', size='sm', className='me-2'),
-                        html.Span('칸을 눌러 이름·기한·담당을 입력하거나 AI 후보를 고친 뒤 등록하세요. 만들지 않을 줄은 ×, '
-                                  '빠진 업무는 "줄 추가". 메일 원문은 만든 업무마다 "요청" 기록으로 남습니다.',
+                        html.Span('✎ 로 줄을 고치거나 칸을 바로 고친 뒤 등록하세요. 만들지 않을 줄은 ×. 이미 등록한 줄을 고쳐 '
+                                  '다시 누르면 그 업무의 제목·기한·담당을 고칩니다. 메일 원문은 만든 업무마다 "요청" 기록으로 남습니다.',
                                   className='small text-muted'),
                     ], className='mt-1 d-flex align-items-center flex-wrap'),
                 ]),
@@ -218,10 +243,14 @@ def layout(mail=None, q=None, **_):
                              html.Span(id='ib-abs-done', className='ms-2')], className='mt-3'),
                     html.Div(id='ib-abs-note', className='small text-muted mb-1'),
                     html.Div(id='ib-abs-edited'),
+                    row_form.editor('ib-abs', absence_ui.form_fields(), add_label='부재 추가'),
                     dash_table.DataTable(id='ib-abs', editable=True, row_deletable=True, data=[],
                                          columns=absence_ui.TABLE_COLUMNS,
                                          style_table={'overflowX': 'auto'}, style_cell={**cell, 'fontSize': '0.8rem'},
                                          style_data_conditional=[
+                                             row_form.EDIT_STYLE,
+                                             {'if': {'filter_query': '{state} = "update"'},
+                                              'backgroundColor': 'rgba(13,110,253,.08)'},
                                              {'if': {'filter_query': '{state} = "unknown"'},
                                               'backgroundColor': 'rgba(220,53,69,.08)'},
                                              {'if': {'filter_query': '{state} = "overlap"'},
@@ -231,28 +260,30 @@ def layout(mail=None, q=None, **_):
                         dbc.Button([html.I(className='bi bi-check2 me-1'), '부재 일정에 등록'], id='ib-abs-apply',
                                    color='primary', size='sm', className='me-2'),
                         html.Span(f"종류: {', '.join(absences.KINDS)} · 시간대는 선택(예: 09:00~12:00, 오후) · 임원 이름을 고치면 다시 찾습니다. "
-                                  '이미 있는 부재와 임원을 못 찾은 줄은 건너뜁니다.', className='small text-muted'),
+                                  '이미 있는 부재와 임원을 못 찾은 줄은 건너뛰고, 이 메일로 등록한 줄을 고쳐 다시 누르면 그 부재를 고칩니다.',
+                                  className='small text-muted'),
                     ], className='mt-1 d-flex align-items-center flex-wrap'),
                 ]),
                 html.Div(id='ib-person-box', style={'display': 'none'}, children=[
                     html.H6([html.I(className='bi bi-person-gear me-1'), '임원 정보 변경',
                              html.Span(id='ib-person-done', className='ms-2')], className='mt-3'),
                     html.Div(id='ib-person-edited'),
+                    row_form.editor('ib-person', PERSON_FORM, add_label='변경 추가'),
                     dash_table.DataTable(id='ib-person', editable=True, row_deletable=True, data=[],
-                                         columns=[{'name': '상태', 'id': 'state_label', 'editable': False},
+                                         columns=[row_form.EDIT_COLUMN,
+                                                  {'name': '상태', 'id': 'state_label', 'editable': False},
                                                   {'name': '임원', 'id': 'person'}, {'name': '항목', 'id': 'field'},
                                                   {'name': '지금 값', 'id': 'current', 'editable': False},
                                                   {'name': '새 값', 'id': 'value'}, {'name': '근거', 'id': 'reason'}],
                                          style_table={'overflowX': 'auto'}, style_cell={**cell, 'fontSize': '0.8rem'},
                                          style_data_conditional=[
+                                             row_form.EDIT_STYLE,
                                              {'if': {'filter_query': '{state} = "unknown"'},
                                               'backgroundColor': 'rgba(220,53,69,.08)'},
                                              {'if': {'filter_query': '{state} = "same"'}, 'color': '#888'}]),
                     html.Div([
                         dbc.Button([html.I(className='bi bi-check2 me-1'), '임원 정보에 반영'], id='ib-person-apply',
                                    color='primary', size='sm', className='me-2'),
-                        dbc.Button([html.I(className='bi bi-plus me-1'), '줄 추가'], id='ib-person-add', size='sm',
-                                   color='secondary', outline=True, className='me-2'),
                         html.Span('항목: 직위·소속은 바꾸고, 별칭은 더하고, 메모는 날짜와 함께 덧붙입니다. 그 밖의 이름은 '
                                   '임원의 "추가 항목"으로. 반영하지 않을 줄은 × 로 지우세요.', className='small text-muted'),
                     ], className='mt-1 d-flex align-items-center flex-wrap'),
@@ -542,7 +573,7 @@ def render_detail(sel, _, _new=None):
     if moved:
         owner = 'absence'
     parent = sug['parent_choice'] if 'parent_choice' in sug else sug.get('parent_task_id')  # 사람이 고른 상위 업무가 먼저
-    return (head, show if wants_task and (open_ or tasks) else hide, tasks, _task_options(), parent,
+    return (head, show if wants_task and (open_ or tasks) else hide, _task_rows(tasks), _task_options(), parent,
             show if show_sched else hide, sched_rows, note, show,
             show if open_ else hide, show if open_ else hide, hide if open_ else show,
             m['body'], show, _parent_hint(sug), owner, hide if moved else show, show if moved else hide)
@@ -589,10 +620,13 @@ def pick_candidate(_):
     return ctx.triggered_id['id']
 
 
-@callback(Output('ib-tasks', 'data', allow_duplicate=True), Input('ib-task-add', 'n_clicks'),
-          State('ib-tasks', 'data'), prevent_initial_call=True)
-def add_task_row(n, rows):
-    return (rows or []) + [{'title': '', 'due': '', 'assignee': ''}] if n else no_update
+def _task_rows(rows: list[dict]) -> list[dict]:
+    """업무 후보 표 줄 — ✎ 칸, 이 메일로 등록한 줄은 '#번호 등록됨'."""
+    out = []
+    for r in rows or []:
+        tid = str(r.get('task_id') or '').strip()
+        out.append({**r, 'edit': '✎', 'reg': f'#{tid} 등록됨' if tid else ''})
+    return out
 
 
 @callback(Output('ib-refresh', 'data'), Output('ib-msg', 'children'), Output('ib-msg', 'is_open'),
@@ -892,10 +926,11 @@ def abs_actions(_a, sel, rows, n):
     if not sel or not ctx.triggered or not ctx.triggered[0]['value']:
         return no_update, no_update, no_update, no_update
     r = mailbox.apply_absences(sel, rows or [], auth.current_name())
-    msg = [f"임원 부재 {r['added']}건 등록" + (f", 이미 있음 {r['same']}건" if r['same'] else '')
+    msg = [f"임원 부재 {r['added']}건 등록" + (f", 고침 {r['updated']}건" if r['updated'] else '')
+           + (f", 이미 있음 {r['same']}건" if r['same'] else '')
            + (f", 임원을 못 찾아 건너뜀 {r['unknown']}건" if r['unknown'] else '') + '. ',
            dcc.Link('부재 달력 보기', href='/calendar?tab=absence')]
-    return (n or 0) + 1, msg, True, 'success' if r['added'] else 'secondary'
+    return (n or 0) + 1, msg, True, 'success' if r['added'] or r['updated'] else 'secondary'
 
 
 # ── 추천 표를 고친 내용 저장 (다시 그려도 AI 추천으로 돌아가지 않게) ─────────
@@ -914,20 +949,68 @@ def _edit_note(m, key):
 
 
 @callback(*[Output(f'{table}-edited', 'children') for _, table in _EDIT_TABLES],
-          Input('ib-sel', 'data'), Input('ib-refresh', 'data'),
-          *[Input(table, 'data_timestamp') for _, table in _EDIT_TABLES],
-          *[State(table, 'data') for _, table in _EDIT_TABLES])
-def save_table_edits(sel, _n, _t1, _t2, _t3, tasks, abs_rows, person_rows):
-    """표 칸을 고치거나 줄을 지우면 바로 메일에 저장 — 다른 메일을 봤다 와도, 반영한 뒤에도 고친 내용이 남는다."""
-    if not sel:
-        return None, None, None
-    trig = ctx.triggered_id
-    rows = dict(zip([t for _, t in _EDIT_TABLES], (tasks, abs_rows, person_rows)))
-    for key, table in _EDIT_TABLES:
-        if trig == table:
-            mailbox.save_edits(sel, key, rows[table])
-    m = mailbox.get_mail(sel)
+          Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
+def edit_notes(sel, _n):
+    """'직접 고친 내용' 안내 — 메일을 고르거나 다시 그릴 때."""
+    m = mailbox.get_mail(sel) if sel else None
     return tuple(_edit_note(m, key) for key, _ in _EDIT_TABLES)
+
+
+def _status_patch(rows: list[dict], fields: tuple) -> Patch:
+    """상태 칸만 바꾸는 부분 갱신 — 표 전체를 다시 넣으면 그새 고친 다른 칸이 지워지므로 (빠르게 여러 칸을 고칠 때)."""
+    patch = Patch()
+    for i, r in enumerate(rows):
+        for f in fields:
+            patch[i][f] = r.get(f, '')
+    return patch
+
+
+def _cell_saved(sel, key, table, rows):
+    """표 칸을 바로 고치거나 줄을 지웠을 때 — 저장하고 안내를 바꾼다."""
+    mailbox.save_edits(sel, key, rows or [])
+    return _edit_note(mailbox.get_mail(sel), key)
+
+
+@callback(Output('ib-tasks-edited', 'children', allow_duplicate=True), Output('ib-tasks', 'data', allow_duplicate=True),
+          Input('ib-tasks', 'data_timestamp'), State('ib-sel', 'data'), State('ib-tasks', 'data'),
+          prevent_initial_call=True)
+def tasks_cell_edited(_ts, sel, rows):
+    if not sel:
+        return no_update, no_update
+    note = _cell_saved(sel, 'tasks', 'ib-tasks', rows)
+    return note, _status_patch(_task_rows(rows or []), ('reg', 'edit'))
+
+
+@callback(Output('ib-abs-edited', 'children', allow_duplicate=True), Output('ib-abs', 'data', allow_duplicate=True),
+          Input('ib-abs', 'data_timestamp'), State('ib-sel', 'data'), State('ib-abs', 'data'),
+          prevent_initial_call=True)
+def abs_cell_edited(_ts, sel, rows):
+    """임원 이름·기간을 고치면 상태(신규·겹침·임원 모름·수정)를 다시 매긴다."""
+    if not sel:
+        return no_update, no_update
+    note = _cell_saved(sel, 'absences', 'ib-abs', rows)
+    return note, _status_patch(absence_ui.table_rows(rows or []), ('state', 'state_label', 'edit'))
+
+
+@callback(Output('ib-person-edited', 'children', allow_duplicate=True), Output('ib-person', 'data', allow_duplicate=True),
+          Input('ib-person', 'data_timestamp'), State('ib-sel', 'data'), State('ib-person', 'data'),
+          prevent_initial_call=True)
+def person_cell_edited(_ts, sel, rows):
+    if not sel:
+        return no_update, no_update
+    note = _cell_saved(sel, 'person_updates', 'ib-person', rows)
+    return note, _status_patch(_person_rows(rows or []), ('state', 'state_label', 'current', 'edit'))
+
+
+def _form_finish(key, render):
+    """줄 고치기 칸에서 저장 → 메일에 저장하고 상태를 다시 매긴 표."""
+    def finish(rows, sel):
+        if sel:
+            mailbox.save_edits(sel, key, rows)
+        return render(rows)
+    return finish
+
+
 
 
 @callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
@@ -963,8 +1046,7 @@ def render_items(sel, _):
         return (None,) * 5 + ({'display': 'none'}, [], [], [], None)
     sug = m['suggestion']
     done = sug.get('done') or {}
-    rows = [{**r, 'state_label': {'new': '변경', 'same': '같음', 'unknown': '임원 모름'}[r['state']]}
-            for r in mailbox.person_update_rows(sug.get('person_updates') or [])]
+    rows = _person_rows(sug.get('person_updates') or [])
     show_person = 'person_updates' in sug
     people = [{'label': f"{p['name']} {p['position']}".strip() + (' · 리더' if p['role'] == 'leader' else ''),
                'value': p['id']} for p in store.list_people(order='rank', role='all')]
@@ -980,13 +1062,14 @@ def render_items(sel, _):
 
 def _blank_person() -> dict:
     return {'person': '', 'field': '메모', 'current': '', 'value': '', 'reason': '', 'state': 'unknown',
-            'state_label': ''}
+            'state_label': '', 'edit': '✎'}
 
 
-@callback(Output('ib-person', 'data', allow_duplicate=True), Input('ib-person-add', 'n_clicks'),
-          State('ib-person', 'data'), prevent_initial_call=True)
-def add_person_row(n, rows):
-    return (rows or []) + [_blank_person()] if n else no_update
+_PERSON_STATE = {'new': '변경', 'same': '같음', 'unknown': '임원 모름'}
+
+
+def _person_rows(rows: list[dict]) -> list[dict]:
+    return [{**r, 'state_label': _PERSON_STATE[r['state']], 'edit': '✎'} for r in mailbox.person_update_rows(rows)]
 
 
 @callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
@@ -1003,8 +1086,14 @@ def item_actions(_t, _s, _p, _d, sel, tasks, parent, sched, person_rows, trend_p
     by, trig = auth.current_name(), ctx.triggered_id
     try:
         if trig == 'ib-task-create':
-            ids = mailbox.add_tasks(sel, tasks or [], int(parent) if parent else None, by)
-            msg = ['업무 ', *[dcc.Link(f'#{i} ', href=f'/task/{i}') for i in ids], f'{len(ids)}건을 등록했습니다.']
+            r = mailbox.register_tasks(sel, tasks or [], int(parent) if parent else None, by)
+            msg = []
+            if r['created']:
+                msg += ['업무 ', *[dcc.Link(f'#{i} ', href=f'/task/{i}') for i in r['created']],
+                        f"{len(r['created'])}건을 등록했습니다. "]
+            if r['updated']:
+                msg += ['고친 업무 ', *[dcc.Link(f'#{i} ', href=f'/task/{i}') for i in r['updated']],
+                        f"{len(r['updated'])}건 (제목·기한·담당)."]
         elif trig == 'ib-sched-apply':
             r = mailbox.apply_schedule(sel, sched or [], by)
             imp = schedules.get_import(mailbox.get_mail(sel)['schedule_import_id'])
@@ -1136,3 +1225,12 @@ def sender_rule_link(sel):
     mail = mailbox.get_mail(sel) if sel else None
     sender = parseaddr(mail['sender'])[1] or mail['sender'] if mail else ''
     return '/settings?' + urlencode({'tab':'mail', 'sender':sender})
+
+
+# 줄 고치기 칸 콜백 (표마다 — 맨 끝에서: 표 줄 만드는 함수들이 위에 다 있어야 한다)
+row_form.register('ib-tasks', TASK_FIELDS, _form_finish('tasks', _task_rows), State('ib-sel', 'data'))
+row_form.register('ib-abs', absence_ui.form_fields(), _form_finish('absences', absence_ui.table_rows),
+                  State('ib-sel', 'data'),
+                  blank=lambda sel: absence_ui.blank_row((mailbox.get_mail(sel) or {}).get('mail_date', '') if sel else ''))
+row_form.register('ib-person', PERSON_FORM, _form_finish('person_updates', _person_rows), State('ib-sel', 'data'),
+                  blank=lambda _sel: {'field': '메모'})
