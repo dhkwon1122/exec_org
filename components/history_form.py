@@ -56,52 +56,60 @@ def people_options() -> list[dict]:
 
 
 def history_form(prefix: str = 'h', compact: bool = False, people_value: list[int] | None = None,
-                 default_type: str = '메모', draft_context: str | None = None):
-    """이력 입력 폼 (업무 상세·홈 빠른 기록·임원 화면에서 같이 씀). 원문을 그대로 붙여넣는 용도."""
+                 default_type: str = '메모', draft_context: str | None = None, *, body_first=False, connections=()):
+    """공통 기록 폼. body_first면 본문부터 보여 주고 부가 항목은 접으며 저장은 모달 하단에서 한다."""
     ai_on = llm.is_configured()
-    # compact: 좁은 칸(홈 오른쪽)에서는 유형·일시를 한 줄, 파일 버튼을 다음 줄로
-    w = {'type': dict(xs=5), 'when': dict(xs=7), 'file': dict(xs=12)} if compact else \
-        {'type': dict(xs=6, md=3), 'when': dict(xs=6, md=4), 'file': dict(xs=12, md=3)}
-    return [
-        dbc.Row([
-            dbc.Col(dbc.Select(id=f'{prefix}-type', value=default_type, options=_opts(store.ENTRY_TYPES)), **w['type']),
-            dbc.Col(dbc.Input(id=f'{prefix}-when', type='datetime-local'), **w['when']),
-            dbc.Col(dcc.Upload(dbc.Button([html.I(className='bi bi-file-earmark-text me-1'), '텍스트 파일'],
-                                          color='secondary', outline=True, size='sm', className='w-100 h-100'),
-                               id=f'{prefix}-file', accept='.txt,.md,.csv,.log', className='h-100'), **w['file']),
-        ], className='g-2 mb-2'),
-        dcc.Dropdown(id=f'{prefix}-people', multi=True, options=people_options(), value=people_value or [],
-                     placeholder='관련 임원 (원문에 이름·별칭이 있으면 자동으로 연결)', className='mb-2'),
-        dbc.Textarea(id=f'{prefix}-content', rows=6, className='mb-1',
-                     placeholder='받아 적은 내용을 그대로 붙여넣으세요 (회의 메모, 피드백, 받아쓰기 등). '
-                                 '원문은 그대로 보존되고, AI가 검색용 제목·요약·키워드를 만들어 줍니다.'),
-        html.Div([
-            dbc.Button([html.I(className='bi bi-layout-text-sidebar me-1'), '양식'], id=f'{prefix}-tpl',
-                       color='link', size='sm', className='p-0 me-3',
-                       title='빈 칸일 때 선택한 유형의 기록 양식을 넣습니다'),
-            dbc.Button([html.I(className='bi bi-lightbulb me-1'), '기록 요령'], id=f'{prefix}-tips-btn',
-                       color='link', size='sm', className='p-0'),
-            dbc.Popover(dbc.PopoverBody(html.Ul([html.Li(t) for t in TIPS], className='small mb-0 ps-3')),
-                        target=f'{prefix}-tips-btn', trigger='legacy', placement='bottom'),
-        ], className='mb-2'),
-        dbc.Textarea(id=f'{prefix}-links', rows=2, className='mb-1 small',
-                     placeholder='관련 자료 링크 — 한 줄에 하나, 앞뒤 글자는 제목 (예: 회의록 https://conf.../123, '
-                                 '\\\\공유폴더\\보고서.pptx 최종본). 원문 속 링크는 자동으로 붙습니다.'),
-        html.Div([
-            dcc.Upload(dbc.Button([html.I(className='bi bi-paperclip me-1'), '파일 첨부'], color='secondary',
-                                  outline=True, size='sm'), id=f'{prefix}-attach', multiple=True,
-                       max_size=50 * 1024 * 1024),
-            html.Span(id=f'{prefix}-attach-names', className='small text-muted ms-2'),
-        ], className='d-flex align-items-center mb-2'),
-        html.Div([
-            dbc.Switch(id=f'{prefix}-ai', value=ai_on, disabled=not ai_on, className='me-3 mb-0',
-                       label='AI 요약·키워드 생성' if ai_on else 'AI 요약·키워드 (LLM 미설정)'),
-            html.Span('일시를 비우면 지금 시각', className='small text-muted me-auto'),
-            dbc.Button('이력 추가', id=f'{prefix}-add', color='primary', size='sm'),
-        ], className='d-flex align-items-center flex-wrap'),
-        dbc.Alert(id=f'{prefix}-error', color='danger', is_open=False, className='mt-2 mb-0 py-2'),
-        drafts.widget(prefix, draft_context or prefix),
-    ]
+    widths = {'type': dict(xs=5), 'when': dict(xs=7), 'file': dict(xs=12)} if compact else \
+        {'type': dict(xs=6, md=3), 'when': dict(xs=6, md=4), 'file': dict(xs=12, md=5)}
+    type_when = dbc.Row([
+        dbc.Col([dbc.Label('유형', className='small'),
+                 dbc.Select(id=f'{prefix}-type', value=default_type, options=_opts(store.ENTRY_TYPES))], **widths['type']),
+        dbc.Col([dbc.Label('기록 일시', className='small'),
+                 dbc.Input(id=f'{prefix}-when', type='datetime-local')], **widths['when']),
+        dbc.Col([dbc.Label('텍스트 가져오기', className='small'),
+                 dcc.Upload(dbc.Button([html.I(className='bi bi-file-earmark-text me-1'), '텍스트 파일'],
+                            color='secondary', outline=True, size='sm'), id=f'{prefix}-file',
+                            accept='.txt,.md,.csv,.log')], **widths['file']),
+    ], className='g-2 mb-3')
+    people = dcc.Dropdown(id=f'{prefix}-people', multi=True, options=people_options(), value=people_value or [],
+                         placeholder='관련 임원·리더 (원문에 이름·별칭이 있으면 자동 연결)', className='mb-2')
+    content = dbc.Textarea(id=f'{prefix}-content', rows=8 if body_first else 6, className='mb-2 record-content',
+                          placeholder='회의 메모, 피드백, 받아 적은 내용을 그대로 붙여넣으세요.')
+    tools = html.Div([
+        dbc.Button([html.I(className='bi bi-layout-text-sidebar me-1'), '양식'], id=f'{prefix}-tpl',
+                   color='link', size='sm', className='p-0 me-3', title='빈 칸일 때 선택한 유형의 기록 양식을 넣습니다'),
+        dbc.Button([html.I(className='bi bi-lightbulb me-1'), '기록 요령'], id=f'{prefix}-tips-btn',
+                   color='link', size='sm', className='p-0'),
+        dbc.Popover(dbc.PopoverBody(html.Ul([html.Li(t) for t in TIPS], className='small mb-0 ps-3')),
+                    target=f'{prefix}-tips-btn', trigger='legacy', placement='bottom'),
+    ], className='mb-3')
+    links = dbc.Textarea(id=f'{prefix}-links', rows=2, className='mb-2 small',
+                         placeholder='관련 자료 링크 — 한 줄에 하나. 원문 속 링크는 자동으로 붙습니다.')
+    attachments = html.Div([
+        dcc.Upload(dbc.Button([html.I(className='bi bi-paperclip me-1'), '파일 첨부'], color='secondary',
+                              outline=True, size='sm'), id=f'{prefix}-attach', multiple=True, max_size=50*1024*1024),
+        html.Span(id=f'{prefix}-attach-names', className='small text-muted ms-2'),
+    ], className='d-flex align-items-center mb-3')
+    ai = dbc.Switch(id=f'{prefix}-ai', value=ai_on, disabled=not ai_on, className='me-3 mb-0',
+                    label='AI 요약·키워드 생성' if ai_on else 'AI 요약·키워드 (서버 설정 필요)')
+    note = html.Span('일시를 비우면 지금 시각', className='small text-muted me-auto')
+    draft = drafts.widget(prefix, draft_context or prefix,
+        hint='본문·선택 항목은 5초마다, 창을 닫을 때도 저장됩니다. 첨부파일은 다시 선택해 주세요.' if body_first else None)
+    if body_first:
+        return [
+            dbc.Label('기록 내용', html_for=f'{prefix}-content', className='fw-semibold'), content, tools,
+            html.Details([html.Summary('연결 대상 변경', className='composer-toggle'),
+                          html.Div([*connections, dbc.Label('관련 임원·리더'), people], className='pt-3')],
+                         id=f'{prefix}-connections', className='compose-options mb-2'),
+            html.Details([html.Summary('추가 설정 · 유형, 일시, 링크, 첨부', className='composer-toggle'),
+                          html.Div([type_when, dbc.Label('관련 자료 링크'), links, attachments,
+                                    html.Div([ai, note], className='d-flex align-items-center flex-wrap gap-2')],
+                                   className='pt-3')], id=f'{prefix}-options', className='compose-options'), draft,
+        ]
+    return [type_when, people, content, tools, links, attachments,
+            html.Div([ai, note, dbc.Button('이력 추가', id=f'{prefix}-add', color='primary', size='sm')],
+                     className='d-flex align-items-center flex-wrap'),
+            dbc.Alert(id=f'{prefix}-error', color='danger', is_open=False, className='mt-2 mb-0 py-2'), draft]
 
 
 def decode_text_upload(contents: str) -> str:

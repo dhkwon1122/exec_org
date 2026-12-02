@@ -174,13 +174,13 @@ def test_task_compose_anywhere_prefills_parent_and_sets_report_target(monkeypatc
     monkeypatch.setattr(auth, 'current_name', lambda: '김철수')
     monkeypatch.setattr(tc, 'ctx', SimpleNamespace(triggered=[{'value': 1}],
                                                    triggered_id={'type': 'task-compose', 'context': 'global'}))
-    args = [None, '새 보고 업무', '설명', '진행중', [], '', None, '2026-12-10', '', None, '대표이사', 0]
-    out = tc.act([1], None, None, f"/task/{parent['id']}", *args[1:])
+    blank = ['', '', '진행중', [], '', None, None, '', None, '', 0]
+    out = tc.act([1], None, None, f"/task/{parent['id']}", *blank)
     assert out[0] is True and out[2] == parent['id']  # 업무 화면에서 열면 그 업무가 상위 업무
-    out = tc.act([1], None, None, '/inbox', *args[1:])
+    out = tc.act([1], None, None, '/inbox', *blank)
     assert out[2] is None
     monkeypatch.setattr(tc, 'ctx', SimpleNamespace(triggered=[{'value': 1}], triggered_id='tc-save'))
-    save = list(args[1:])
+    save = ['새 보고 업무', '설명', '진행중', [], '', None, '2026-12-10', '', None, '대표이사', 0]
     save[8] = parent['id']
     out = tc.act([], None, 1, '/inbox', *save)
     assert out[0] is False and out[14] is True and out[15] == 1

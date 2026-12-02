@@ -1,7 +1,7 @@
 """공통 기록 작성 창. 업무·사람·자료에서 시작해도 같은 폼과 초안을 사용한다."""
 
 import dash_bootstrap_components as dbc
-from dash import ALL, Input, Output, State, callback, ctx, dcc, html, no_update
+from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, dcc, html, no_update
 
 from components import drafts as draft_ui
 from components.history_form import (
@@ -18,9 +18,9 @@ FIELDS = ('content', 'type', 'when', 'people', 'links', 'ai', 'tasks', 'refs')
 
 
 def layout():
-    return html.Div([_modal(), dbc.Toast(
+    return html.Div([dcc.Store(id='rc-focus'), _modal(), dbc.Toast(
         id='rc-toast', header='기록 저장', icon='success', is_open=False, dismissable=True,
-        duration=6000, style={'position': 'fixed', 'bottom': 16, 'right': 16, 'zIndex': 1080})])
+        duration=6000, style={'position': 'fixed', 'bottom': 16, 'right': 16, 'zIndex': 1040})])
 
 
 def _modal():
@@ -29,52 +29,29 @@ def _modal():
             dbc.ModalHeader(dbc.ModalTitle('기록 추가')),
             dbc.ModalBody(
                 [
-                    html.P(id='rc-context-note', className='small text-muted'),
-                    html.Details(
-                        [
-                            html.Summary(
-                                '이전 화면에 저장한 초안', className='small text-muted'
-                            ),
-                            dcc.Dropdown(id='rc-legacy'),
-                            dbc.Button(
-                                '불러오기 (현재 입력 대체)',
-                                id='rc-legacy-load',
-                                color='link',
-                                size='sm',
-                            ),
-                            dbc.Button(
-                                '선택한 이전 초안 삭제',
-                                id='rc-legacy-delete',
-                                color='link',
-                                size='sm',
-                            ),
-                            html.Div(id='rc-legacy-message', className='small'),
-                        ],
-                        className='mb-3',
-                    ),
-                    dbc.Label('관련 업무'),
-                    dcc.Dropdown(
-                        id='rc-tasks',
-                        options=task_options(),
-                        multi=True,
-                        className='mb-2',
-                    ),
-                    dbc.Label('관련 자료'),
-                    dcc.Dropdown(
-                        id='rc-refs',
-                        options=reference_options(),
-                        multi=True,
-                        className='mb-3',
-                        placeholder='자료 선택 · 자료에서 기록을 시작하면 기본 선택됩니다.',
-                    ),
-                    *history_form('rc', draft_context='global-record'),
+                    html.Div(id='rc-context-chips', className='compose-context mb-3'),
+                    *history_form('rc', draft_context='global-record', body_first=True, connections=[
+                        dbc.Label('관련 업무'),
+                        dcc.Dropdown(id='rc-tasks', options=task_options(), multi=True, className='mb-3'),
+                        dbc.Label('관련 자료'),
+                        dcc.Dropdown(id='rc-refs', options=reference_options(), multi=True, className='mb-3',
+                                     placeholder='관련 자료 선택'),
+                    ]),
+                    html.P(id='rc-context-note', className='small text-muted mt-3 mb-0'),
+                    html.Details([
+                        html.Summary('이전 화면에 저장한 초안', className='small text-muted'),
+                        dcc.Dropdown(id='rc-legacy'),
+                        dbc.Button('불러오기 (현재 입력 대체)', id='rc-legacy-load', color='link', size='sm'),
+                        dbc.Button('선택한 이전 초안 삭제', id='rc-legacy-delete', color='link', size='sm'),
+                        html.Div(id='rc-legacy-message', className='small'),
+                    ], className='mt-2'),
                 ]
             ),
-            dbc.ModalFooter(
-                dbc.Button(
-                    '닫기 · 초안 유지', id='rc-close', color='secondary', outline=True
-                )
-            ),
+            dbc.ModalFooter([
+                dbc.Alert(id='rc-error', color='danger', is_open=False, className='w-100 mb-2'),
+                dbc.Button('닫기 · 초안 유지', id='rc-close', color='secondary', outline=True),
+                dbc.Button('기록 저장', id='rc-add', color='primary'),
+            ]),
         ],
         id='rc-modal',
         is_open=False,
@@ -84,7 +61,7 @@ def _modal():
 
 
 register_form_callbacks('rc')
-draft_ui.register('rc', [f'rc-{field}' for field in FIELDS])
+draft_ui.register('rc', [f'rc-{field}' for field in FIELDS], events=[Input('rc-modal', 'is_open')])
 
 
 OUTS = ('open', 'tasks', 'people', 'refs', 'note', 'content', 'when', 'links', 'attach', 'attach_names',
@@ -154,6 +131,7 @@ def _merge(current, new):
     State('doc-changed', 'data'),
     State('app-url', 'pathname'),
     prevent_initial_call=True,
+    running=[(Output('rc-add', 'disabled'), True, False)],
 )
 def act(
     _open,
@@ -186,7 +164,8 @@ def act(
             page_task, page_person = _from_path(path)  # 사이드바·떠 있는 단추 — 보고 있는 업무·임원과 연결
             new_tasks, new_people = page_task, page_person
         new_refs = [trigger['ref']] if trigger['ref'] else []
-        options = {'task_opts': task_options(), 'people_opts': people_options(), 'ref_opts': reference_options()}
+        options = {'task_opts': task_options(), 'people_opts': people_options(), 'ref_opts': reference_options(),
+                   'toast_open': False}
         if (content or '').strip():
             merged = {'tasks': _merge(tasks, new_tasks), 'people': _merge(people, new_people),
                       'refs': _merge(refs, new_refs)}
@@ -292,3 +271,28 @@ def load_text(contents, text):
     if not contents:
         return no_update
     return ((text or '').rstrip() + '\n\n' + decode_text_upload(contents)).strip()
+
+
+@callback(Output('rc-context-chips', 'children'), Input('rc-tasks', 'value'),
+          Input('rc-people', 'value'), Input('rc-refs', 'value'))
+def context_chips(tasks, people, refs):
+    chips = []
+    for ids, fetch, key, icon in ((tasks, store.get_task, 'title', 'bi-check2-square'),
+                                   (people, store.get_person, 'name', 'bi-person'),
+                                   (refs, store.get_reference, 'title', 'bi-paperclip')):
+        for item_id in ids or []:
+            item = fetch(item_id)
+            label = item.get(key) if item else f'#{item_id} (현재 찾을 수 없음)'
+            chips.append(html.Span([html.I(className=f'bi {icon} me-1'), label or f'#{item_id}'],
+                                  title=label, className='compose-context-chip'))
+    return chips or html.Span('연결 대상 없음 · 아래에서 업무·사람·자료를 선택할 수 있습니다.', className='small text-muted')
+
+
+clientside_callback('''function(open) {
+    if (!open) return window.dash_clientside.no_update;
+    return new Promise(resolve => setTimeout(() => {
+        const field = document.getElementById('rc-content');
+        if (field) field.focus({preventScroll: true});
+        resolve(Date.now());
+    }, 300));
+}''', Output('rc-focus', 'data'), Input('rc-modal', 'is_open'), prevent_initial_call=True)

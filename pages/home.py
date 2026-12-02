@@ -6,36 +6,10 @@ from dash import ALL, Input, Output, State, callback, ctx, dcc, html, no_update
 
 from datetime import date, timedelta
 
-from components import gantt, task_summary_ui, todo_ui, ui
+from components import gantt, task_compose, task_summary_ui, todo_ui, ui
 from services import auth, reporting, store
 
 dash.register_page(__name__, path='/', name='업무', title='업무 기록 · 업무')
-
-
-def _new_task_modal():
-    return dbc.Modal([
-        dbc.ModalHeader(dbc.ModalTitle('새 업무')),
-        dbc.ModalBody([
-            dbc.Label('제목'), dbc.Input(id='new-title', className='mb-2'),
-            dbc.Label('설명'), dbc.Textarea(id='new-desc', rows=4, className='mb-2'),
-            dbc.Row([
-                dbc.Col([dbc.Label('상태'), dbc.Select(id='new-status', value='진행중',
-                                                      options=[{'label': s, 'value': s} for s in store.STATUSES])]),
-                dbc.Col([dbc.Label('담당자'), todo_ui.assignee_picker('new')]),
-            ], className='mb-2'),
-            dbc.Row([
-                dbc.Col([dbc.Label('시작일'), dbc.Input(id='new-start', type='date')]),
-                dbc.Col([dbc.Label('마감일'), dbc.Input(id='new-due', type='date')]),
-            ], className='mb-2'),
-            dbc.Label('태그 (쉼표로 구분)'), dbc.Input(id='new-tags', className='mb-2'),
-            dbc.Label('상위 업무 (선택)'), dcc.Dropdown(id='new-parent', placeholder='없음'),
-            dbc.Alert(id='new-error', color='danger', is_open=False, className='mt-3 mb-0'),
-        ]),
-        dbc.ModalFooter([
-            dbc.Button('취소', id='new-cancel', color='secondary', outline=True),
-            dbc.Button('등록', id='new-save', color='primary'),
-        ]),
-    ], id='new-modal', is_open=False, size='lg')
 
 
 def _today_label() -> str:
@@ -46,8 +20,6 @@ def _today_label() -> str:
 def layout(view: str = '', **_):
     return html.Div([
         dcc.Store(id='home-refresh', data=0),
-        dcc.Location(id='home-redirect', refresh='callback-nav'),
-        _new_task_modal(),
         ui.page_head('업무', _today_label()), ui.work_tabs('mine' if view == 'mine' else 'all'),
         dbc.Row([
             dbc.Col([
@@ -57,8 +29,7 @@ def layout(view: str = '', **_):
                     dbc.Col(dcc.Dropdown(id='f-status', multi=True, placeholder='상태 (전체)',
                                          options=store.STATUSES, value=[]), md=3),
                     dbc.Col(dcc.Dropdown(id='f-tag', placeholder='태그'), md=2, id='f-tag-col'),
-                    dbc.Col(dbc.Button([html.I(className='bi bi-plus-lg me-1'), '새 업무'], id='new-open',
-                                       color='primary', className='w-100'), md=2),
+                    dbc.Col(task_compose.open_button(context='home', label='업무 추가', outline=False, className='w-100'), md=2),
                 ], className='g-2 mb-2'),
                 html.Div([
                     dbc.RadioItems(id='home-view', value='mine' if view == 'mine' else 'list', inline=True,
@@ -268,33 +239,6 @@ def render_my_todos(_, _r):
     if not todos:
         return html.Div('급한 업무가 없습니다.', className='small text-muted p-3')
     return dbc.ListGroup([todo_ui.todo_row(t) for t in todos[:8]], flush=True)
-
-
-@callback(Output('new-modal', 'is_open'), Output('new-parent', 'options'), Output('new-error', 'children'),
-          Output('new-error', 'is_open'), Output('home-redirect', 'pathname'),
-          Output('new-assignees', 'options'), Output('new-assignees', 'value'),
-          Input('new-open', 'n_clicks'), Input('new-cancel', 'n_clicks'), Input('new-save', 'n_clicks'),
-          State('new-title', 'value'), State('new-desc', 'value'), State('new-status', 'value'),
-          State('new-assignees', 'value'), State('new-assignee-extra', 'value'), State('new-start', 'value'),
-          State('new-due', 'value'), State('new-tags', 'value'), State('new-parent', 'value'),
-          prevent_initial_call=True)
-def new_task(_o, _c, _s, title, desc, status, assignees, extra, start, due, tags, parent):
-    nu = no_update
-    if ctx.triggered_id not in ('new-open', 'new-cancel', 'new-save'):
-        return (nu,) * 7
-    if ctx.triggered_id == 'new-open':
-        opts = [{'label': f"#{t['id']} {t['title']}", 'value': t['id']} for t in store.list_tasks()]
-        me = (auth.current_user() or {}).get('user_id', '')
-        return True, opts, '', False, nu, todo_ui.assignee_options(), [f'u:{me}'] if me else []  # 기본 담당자는 나
-    if ctx.triggered_id == 'new-cancel':
-        return False, nu, '', False, nu, nu, nu
-    try:
-        t = store.create_task(title, desc or '', status or '진행중', tags=tags or '', parent_id=parent,
-                              start_date=start or '', due_date=due or '',
-                              assignees=todo_ui.assignees_from(assignees, extra))
-    except ValueError as e:
-        return True, nu, str(e), True, nu, nu, nu
-    return False, nu, '', False, f"/task/{t['id']}", nu, nu
 
 
 @callback(Output('home-refresh', 'data', allow_duplicate=True),
