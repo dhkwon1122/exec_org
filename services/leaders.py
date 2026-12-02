@@ -66,6 +66,8 @@ def _status_of(p: Person) -> tuple[dict, set]:
             return manual[c]
         return info.get(c) or base.get(c, '')
     row = {c: str(pick(c) or '') for c in STATUS_COLUMNS}
+    if p.role != 'leader' and p.exec_manual and '직책구분' not in manual:  # 직접 임원으로 올림 — 원천은 아직 리더
+        row['직책구분'] = '임원/Master'
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
     return row, {c for c in manual if c in STATUS_COLUMNS and c not in FROM_DB}
@@ -234,6 +236,69 @@ def delete_leaders(person_ids: list[int], by: str = '') -> dict:
                     s.add(LeaderExclusion(source_id=p['source_id'], name=p['name'], excluded_by=by or ''))
                     s.commit()
         out['deleted'].append(p['name'])
+    return out
+
+
+def remove_from_roster(person_ids: list[int], by: str = '') -> dict:
+    """리더 명단(오늘 기준)에서 뺀다 — 사람은 지우지 않고 '지난 리더'로 둔다(기록·경력·평가·지난 버전 그대로).
+    다시 불러와도 명단에 돌아오지 않게 사번을 제외 목록에 남긴다. 되돌리기는 restore_to_roster.
+    → {'removed': [이름], 'execs': [이름]} (임원은 임원 화면에서)"""
+    from services.db import LeaderExclusion
+    out = {'removed': [], 'execs': []}
+    with db.SessionLocal() as s:
+        for pid in person_ids or []:
+            p = s.get(Person, int(pid))
+            if p is None:
+                continue
+            if p.role != 'leader':
+                out['execs'].append(p.name)
+                continue
+            p.hr_state = 'former'
+            if p.source_id and s.get(LeaderExclusion, p.source_id) is None:
+                s.add(LeaderExclusion(source_id=p.source_id, name=p.name, excluded_by=by or ''))
+            out['removed'].append(p.name)
+        s.commit()
+    return out
+
+
+def restore_to_roster(person_ids: list[int]) -> list[str]:
+    """명단에서 뺀(지난) 리더를 다시 명단으로 — 제외 목록에서도 푼다. 되돌린 이름."""
+    from services.db import LeaderExclusion
+    done = []
+    with db.SessionLocal() as s:
+        for pid in person_ids or []:
+            p = s.get(Person, int(pid))
+            if p is None or p.role != 'leader' or p.hr_state != 'former':
+                continue
+            p.hr_state, p.active = ('current' if p.source_id else ''), True
+            if p.source_id:
+                x = s.get(LeaderExclusion, p.source_id)
+                if x is not None:
+                    s.delete(x)
+            done.append(p.name)
+        s.commit()
+    return done
+
+
+def status_row(person_id: int) -> dict | None:
+    """한 사람의 지금 현황 줄 (명단에서 빠졌어도)."""
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        if p is None:
+            return None
+        row, _ = _status_of(p)
+        return {**row, 'person_id': p.id, 'role': p.role or ''}
+
+
+def people_choices() -> list[dict]:
+    """명단에 넣을 수 있는 사람 — 리더(지난 리더 포함)와 임원. [{'id', 'label'}]"""
+    with db.SessionLocal() as s:
+        people = list(s.scalars(select(Person).where((Person.role == 'leader') | Person.active.is_(True))))
+    out = []
+    for p in sorted(people, key=lambda x: x.name):
+        kind = ('지난 리더' if p.hr_state == 'former' else '리더') if p.role == 'leader' else '임원'
+        out.append({'id': p.id, 'label': f"{p.name} {p.position or ''} · {kind}".replace('  ', ' ')
+                    + (f' · {p.source_id}' if p.source_id else '')})
     return out
 
 

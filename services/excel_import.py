@@ -395,7 +395,7 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
     key_name = next((i for i, p in enumerate(parsed) if p == ('key', 'name')), None)
     if key_sid is None and key_name is None:
         raise ImportError_('사람을 찾을 열(사번 또는 성명)이 없습니다 — 한 열을 "사번" 또는 "성명"으로 맞추세요.')
-    result = {'rows': len(rows), 'matched': 0, 'created': [], 'unmatched': [], 'ambiguous': [],
+    result = {'rows': len(rows), 'matched': 0, 'created': [], 'promoted': [], 'unmatched': [], 'ambiguous': [],
               'changes': {target_label(t): 0 for t, p in zip(targets, parsed) if p[0] not in ('ignore', 'key')}}
     with db.SessionLocal() as s:
         people = list(s.scalars(select(Person)))
@@ -428,6 +428,11 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                 else:
                     result['unmatched'].append(sid or name or '(빈 행)')
                     continue
+            if role != 'leader' and p.role == 'leader' and sid:  # 임원 엑셀에 같은 사번의 리더 — 임원이 됨 (기록은 그대로)
+                result['promoted'].append(p.name)
+                if apply:
+                    p.role, p.exec_manual, p.active = '', date.today().isoformat(), True
+                    p.hr_state = 'current'
             result['matched'] += 1
             for i, (t, pt) in enumerate(zip(targets, parsed)):
                 v = r[i].strip() if i < len(r) else ''
@@ -482,6 +487,13 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
     if apply and role == 'leader' and fresh:  # 새로 넣은 리더도 Platform·그룹·부서명 등 현황 칸을 사번으로 바로
         from services import leader_sync
         leader_sync.refresh_status(fresh)
+    if apply and role == 'leader':  # 현황이 바뀌었으면 오늘 유효일 버전을 남긴다
+        from services import leader_versions
+        try:
+            v = leader_versions.save_if_changed(by=by, note='엑셀 업로드')
+        except Exception:  # noqa: BLE001
+            v = None
+        result['version'] = v['valid_date'] if v else ''
     return result
 
 

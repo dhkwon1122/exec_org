@@ -1,0 +1,257 @@
+"""리더급 현황 버전 — 유효일마다 현황 표(services/leaders.py STATUS_COLUMNS)를 통째로 남겨 과거 현황을 다시 보고 비교한다.
+
+- save(유효일): 지금 현황을 그 유효일 버전으로 저장 (같은 유효일이 있으면 바꾼다). 보직 수행기간은 유효일 기준으로 계산.
+- 불러오기(SAIT)·엑셀 업로드로 현황이 바뀌면 save_if_changed() 가 오늘 날짜 버전을 남긴다 (바뀐 게 없으면 그대로).
+- as_of(날짜): 그날 유효했던 버전 = 유효일이 그날 이하인 가장 최근 버전.
+- diff(이전, 이후): 새로 들어온 사람·빠진 사람·칸이 바뀐 사람.
+"""
+import io
+import json
+from datetime import date, datetime
+
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+from sqlalchemy import select
+
+from services import db, leaders
+from services.db import LeaderSnapshot
+
+# 비교에서 빼는 칸 — 보직 수행기간은 날마다 늘어난다
+SKIP_COMPARE = ('보직 수행기간',)
+
+
+def _check_date(v: str) -> str:
+    v = (v or '').strip()[:10]
+    try:
+        return date.fromisoformat(v).isoformat()
+    except ValueError:
+        raise ValueError('유효일을 YYYY-MM-DD 로 고르세요.') from None
+
+
+def current_rows(valid_date: str = '') -> list[dict]:
+    """지금 현황 (지난 리더 빼고) → 버전에 넣을 줄. 보직 수행기간은 유효일 기준."""
+    day = date.fromisoformat(valid_date) if valid_date else date.today()
+    out = []
+    for r in leaders.list_status():
+        row = {c: r[c] for c in leaders.STATUS_COLUMNS}
+        if row.get('보직 수행시작일'):
+            row['보직 수행기간'] = leaders.tenure_years(row['보직 수행시작일'], today=day)
+        out.append({**row, 'person_id': r['id'], 'role': r['role']})
+    return out
+
+
+def _dict(v: LeaderSnapshot, with_rows: bool = False) -> dict:
+    rows = json.loads(v.rows or '[]')
+    d = {'id': v.id, 'valid_date': v.valid_date, 'note': v.note or '', 'saved_by': v.saved_by or '',
+         'saved_at': v.saved_at.strftime('%Y-%m-%d %H:%M') if v.saved_at else '', 'count': len(rows)}
+    return {**d, 'rows': rows} if with_rows else d
+
+
+def save(valid_date: str, by: str = '', note: str = '', rows: list[dict] | None = None) -> dict:
+    """지금 현황(또는 rows)을 유효일 버전으로 — 같은 유효일이 있으면 그 버전을 바꾼다."""
+    valid_date = _check_date(valid_date)
+    rows = current_rows(valid_date) if rows is None else rows
+    with db.SessionLocal() as s:
+        v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date == valid_date))
+        if v is None:
+            v = LeaderSnapshot(valid_date=valid_date)
+            s.add(v)
+        v.rows = json.dumps(rows, ensure_ascii=False)
+        v.note = (note or '').strip()[:300]
+        v.saved_by = (by or '')[:100]
+        v.saved_at = datetime.now().replace(microsecond=0)
+        s.commit()
+        return _dict(v)
+
+
+def list_versions() -> list[dict]:
+    """버전 목록 — 최근 유효일이 위로."""
+    with db.SessionLocal() as s:
+        return [_dict(v) for v in s.scalars(select(LeaderSnapshot).order_by(LeaderSnapshot.valid_date.desc()))]
+
+
+def get(valid_date: str) -> dict | None:
+    with db.SessionLocal() as s:
+        v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date == (valid_date or '')[:10]))
+        return _dict(v, with_rows=True) if v else None
+
+
+def as_of(day: str) -> dict | None:
+    """그날 유효했던 버전 — 유효일이 그날 이하인 가장 최근 것."""
+    with db.SessionLocal() as s:
+        v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date <= (day or '')[:10])
+                     .order_by(LeaderSnapshot.valid_date.desc()).limit(1))
+        return _dict(v, with_rows=True) if v else None
+
+
+def previous(valid_date: str) -> dict | None:
+    """이 유효일 바로 전 버전."""
+    with db.SessionLocal() as s:
+        v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date < (valid_date or '')[:10])
+                     .order_by(LeaderSnapshot.valid_date.desc()).limit(1))
+        return _dict(v, with_rows=True) if v else None
+
+
+def delete(valid_date: str) -> None:
+    with db.SessionLocal() as s:
+        v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date == (valid_date or '')[:10]))
+        if v is not None:
+            s.delete(v)
+            s.commit()
+
+
+# ── 기준일 편집 — 기준일을 먼저 고르고 그날 명단·칸을 고친다 ────────────────────
+
+def rows_for(day: str) -> tuple[list[dict], str]:
+    """기준일의 현황 → (줄, 어디서 왔나). 'version' = 그날 버전, 'from:YYYY-MM-DD' = 그 전 버전을 가져옴,
+    'live' = 버전이 없어 지금 현황을 가져옴. 그날 버전이 없을 때 고치면 가져온 줄로 그날 버전을 만든다."""
+    day = _check_date(day)
+    v = get(day)
+    if v is not None:
+        return v['rows'], 'version'
+    base = as_of(day)
+    if base is not None:
+        return [_with_tenure(r, day) for r in base['rows']], f"from:{base['valid_date']}"
+    return current_rows(day), 'live'
+
+
+def _with_tenure(r: dict, day: str) -> dict:
+    start = r.get('보직 수행시작일') or ''
+    return {**r, '보직 수행기간': leaders.tenure_years(start, today=date.fromisoformat(day)) if start else ''}
+
+
+def _edit(day: str, by: str, change, note: str = '') -> dict:
+    rows, src = rows_for(day)
+    rows = [dict(r) for r in rows]
+    change(rows)
+    prev = get(day)
+    return save(day, by=by, note=note or (prev['note'] if prev else '화면에서 고침'), rows=rows)
+
+
+def row_key(r: dict) -> str:
+    return str(r.get('person_id') or '') or str(r.get('사원번호') or '')
+
+
+def edit_cell(day: str, key: str, column: str, value: str, by: str = '') -> dict:
+    """기준일 버전의 한 칸을 고친다 (그날 버전이 없으면 가져온 줄로 만든 뒤). 보직 수행기간은 시작일로 계산."""
+    if column not in leaders.STATUS_COLUMNS or column in SKIP_COMPARE:
+        raise ValueError(f'고칠 수 없는 칸입니다: {column}')
+    value = str(value if value is not None else '').strip()
+    if column == '보직 수행시작일':
+        value = leaders.norm_start_date(value)
+
+    def change(rows):
+        for i, r in enumerate(rows):
+            if row_key(r) == str(key):
+                rows[i] = _with_tenure({**r, column: value}, day)
+                return
+        raise ValueError('그 사람이 이 기준일 명단에 없습니다.')
+    return _edit(day, by, change)
+
+
+def remove(day: str, keys: list, by: str = '') -> dict:
+    """기준일 명단에서 뺀다 — 그날 버전에서만 빠지고 사람·다른 날짜 버전은 그대로."""
+    keys = {str(k) for k in keys or []}
+    return _edit(day, by, lambda rows: rows.__setitem__(slice(None), [r for r in rows if row_key(r) not in keys]))
+
+
+def _row_of(person_id: int, day: str) -> dict | None:
+    """명단에 넣을 줄 — 그날 이전 버전 중 가장 최근에 이 사람이 있던 줄, 없으면 이후 버전, 그래도 없으면 지금 현황."""
+    vs = list_versions()
+    before = [v for v in vs if v['valid_date'] <= day]
+    after = sorted([v for v in vs if v['valid_date'] > day], key=lambda v: v['valid_date'])
+    for v in before + after:
+        for r in get(v['valid_date'])['rows']:
+            if str(r.get('person_id')) == str(person_id):
+                return _with_tenure(r, day)
+    r = leaders.status_row(int(person_id))
+    return _with_tenure(r, day) if r else None
+
+
+def add(day: str, person_ids: list, by: str = '') -> dict:
+    """기준일 명단에 사람을 넣는다 (이미 있으면 그대로)."""
+    def change(rows):
+        have = {row_key(r) for r in rows}
+        for pid in person_ids or []:
+            if str(pid) in have:
+                continue
+            r = _row_of(int(pid), day)
+            if r is None:
+                raise ValueError('사람을 찾을 수 없습니다.')
+            rows.append(r)
+            have.add(str(pid))
+    return _edit(day, by, change)
+
+
+def keep(day: str, by: str = '', note: str = '') -> dict:
+    """보이는 그대로(가져온 줄이면 그 줄로) 기준일 버전을 저장."""
+    rows, _ = rows_for(day)
+    return save(day, by=by, note=note, rows=rows)
+
+
+def _key(r: dict) -> str:
+    return str(r.get('사원번호') or '') or f"id:{r.get('person_id')}"
+
+
+def diff(old: list[dict], new: list[dict]) -> dict:
+    """{'added': [줄], 'removed': [줄], 'changed': [{'name', 'key', 'cols': [(칸, 이전, 이후)]}]}"""
+    before, after = {_key(r): r for r in old or []}, {_key(r): r for r in new or []}
+    cols = [c for c in leaders.STATUS_COLUMNS if c not in SKIP_COMPARE]
+    changed = []
+    for k in after.keys() & before.keys():
+        d = [(c, str(before[k].get(c) or ''), str(after[k].get(c) or '')) for c in cols
+             if str(before[k].get(c) or '') != str(after[k].get(c) or '')]
+        if d:
+            changed.append({'name': after[k].get('성명') or '', 'key': k, 'cols': d})
+    return {'added': [after[k] for k in after.keys() - before.keys()],
+            'removed': [before[k] for k in before.keys() - after.keys()],
+            'changed': sorted(changed, key=lambda x: x['name'])}
+
+
+def has_changes(d: dict) -> bool:
+    return bool(d['added'] or d['removed'] or d['changed'])
+
+
+def save_if_changed(by: str = '', note: str = '') -> dict | None:
+    """지금 현황이 가장 최근 버전과 다르면 오늘 유효일 버전으로 저장 (불러오기·엑셀 업로드 뒤). 저장했으면 그 버전."""
+    today = date.today().isoformat()
+    rows = current_rows(today)
+    last = as_of(today)
+    if last is not None and not has_changes(diff(last['rows'], rows)):
+        return None
+    return save(today, by=by, note=note, rows=rows)
+
+
+def summary(d: dict) -> str:
+    parts = []
+    if d['added']:
+        parts.append(f"새로 {len(d['added'])}명")
+    if d['removed']:
+        parts.append(f"빠짐 {len(d['removed'])}명")
+    if d['changed']:
+        parts.append(f"바뀜 {len(d['changed'])}명")
+    return ' · '.join(parts) or '바뀐 것 없음'
+
+
+def export_xlsx(version: dict) -> bytes:
+    """버전 하나를 엑셀로 — 현황 칸 그대로."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"리더급 현황 {version['valid_date']}"[:31]
+    ws.append(leaders.STATUS_COLUMNS)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill('solid', fgColor='E8EEF7')
+    for r in version['rows']:
+        ws.append([r.get(c, '') for c in leaders.STATUS_COLUMNS])
+    for i, c in enumerate(leaders.STATUS_COLUMNS, 1):
+        ws.column_dimensions[get_column_letter(i)].width = max(8, min(30, len(c) * 2 + 2))
+    ws.freeze_panes = 'A2'
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_filename(version: dict) -> str:
+    return f"리더급현황_{version['valid_date'].replace('-', '')}.xlsx"

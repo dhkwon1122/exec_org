@@ -139,6 +139,9 @@ def _summary(r: dict, applied: bool, role: str = 'exec'):
             html.Ul(changes, className='mb-1') if changes else html.Div('바뀌는 값이 없습니다.', className='small')]
     if r['created']:
         body.append(html.Div('새로 추가' + ('' if applied else '할') + f' {who}: ' + ', '.join(r['created']), className='small'))
+    if r.get('promoted'):
+        body.append(html.Div(('임원으로 올린' if applied else '임원으로 올릴') + ' 리더 (같은 사번 — 기록은 그대로): '
+                             + ', '.join(r['promoted']), className='small'))
     if r['unmatched']:
         body.append(html.Div(f"DB 에 없어 건너뜀 {len(r['unmatched'])}건: " + ', '.join(r['unmatched'][:30])
                              + (' …' if len(r['unmatched']) > 30 else ''), className='small text-danger'))

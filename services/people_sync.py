@@ -402,7 +402,7 @@ def plan_sync() -> dict:
             unchanged += 1
     seen = {e['source_id'] for e in execs}
     missing = [f'{p.name} {p.position}'.strip() for p in people
-               if p.source_id and p.source_id not in seen and p.active and p.role != 'leader']
+               if p.source_id and p.source_id not in seen and p.active and p.role != 'leader' and not p.exec_manual]
     return {'total': len(execs), 'past_total': len(past), 'items': items, 'unchanged': unchanged,
             'missing': missing, 'career_new': career_new, 'seen': sorted(seen)}
 
@@ -498,7 +498,11 @@ def apply_sync(plan: dict, keys) -> dict:
                     p.role = ''
                     updated.append(f'{p.name} (리더 → 임원)')
             if p.source_id and seen and p.role != 'leader':  # 현재 임원 목록에 있으면 재직, 빠졌으면 퇴직·전출
-                p.hr_state = 'current' if p.source_id in seen else 'former'
+                if p.source_id in seen:
+                    p.hr_state = 'current'
+                    p.exec_manual = ''  # 직접 올린 임원이 People in SAIT 에도 임원으로 나왔다
+                elif not p.exec_manual:  # 직접 임원으로 올린 사람은 People in SAIT 가 따라올 때까지 재직으로 둔다
+                    p.hr_state = 'former'
             if p.id in changed_fields:
                 updated.append(f"{p.name} ({', '.join(changed_fields[p.id])})")
             career_added += save_careers(s, p, careers, existing)
