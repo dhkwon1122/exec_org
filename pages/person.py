@@ -3,7 +3,7 @@ from datetime import date
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
+from dash import ALL, Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import absence_ui, ui
 from pages.people import person_form
@@ -136,6 +136,14 @@ def render(_, _h, _t, pid):
             dbc.Badge('리더', color='primary', className='me-1') if leader else None,
             dbc.Badge('지난 리더', color='secondary', className='me-2') if leader and p['hr_state'] == 'former' else None,
             dbc.Badge('추적 중지', color='secondary', className='me-2') if not p['active'] else None,
+            dbc.Badge(f"리더에서 임원으로 올림 {p['exec_manual']} · People in SAIT 반영 전", color='warning',
+                      text_color='dark', className='me-2') if p['exec_manual'] and not leader else None,
+            dbc.Button('임원으로 올리기', id={'type': 'pp-role', 'to': 'exec'}, color='primary', outline=True, size='sm',
+                       className='me-2', title='이번에 임원이 된 리더 — 같은 사람이라 기록·경력·평가를 그대로 둔 채 임원 목록으로 옮깁니다. '
+                                               'People in SAIT 임원 목록에 아직 없어도 임원으로 유지합니다') if leader else None,
+            dbc.Button('리더로 되돌리기', id={'type': 'pp-role', 'to': 'leader'}, color='secondary', outline=True,
+                       size='sm', className='me-2', title='잘못 올렸을 때 — 다시 리더 목록으로')
+            if p['exec_manual'] and not leader else None,
             dbc.Button('추적 재개' if not p['active'] else '추적 중지', id='pp-toggle-active', color='secondary',
                        outline=True, size='sm', className='me-2',
                        title='추적 중지하면 목록과 자동 연결에서 빠집니다 (기록은 그대로)'),
@@ -432,3 +440,16 @@ def show_sid(n, pid):
         return p['source_id'], True, 'People in SAIT 와 연결된 사번입니다 (바꿀 수 없음).'
     return '', False, ('사번을 넣으면 "People in SAIT에서 불러오기"가 이 사번으로 직위·소속·입사일 등을 채웁니다. '
                        '비어 있을 때만 넣을 수 있습니다.')
+
+
+@callback(Output('pp-refresh', 'data', allow_duplicate=True), Input({'type': 'pp-role', 'to': ALL}, 'n_clicks'),
+          State('pp-id', 'data'), State('pp-refresh', 'data'), prevent_initial_call=True)
+def change_role(clicks, pid, n):
+    """리더 → 임원 (이번에 임원이 된 리더), 또는 직접 올린 임원 → 리더."""
+    if not isinstance(ctx.triggered_id, dict) or not any(clicks or []):
+        return no_update
+    if ctx.triggered_id['to'] == 'exec':
+        store.promote_leader(pid)
+    else:
+        store.demote_to_leader(pid)
+    return (n or 0) + 1

@@ -331,8 +331,24 @@ class Person(Base):
     # 불러오기를 다시 해도 유지 — 불러온 값보다 앞선다). 임원도 리더급 현황에 나오면 같은 칸을 쓴다
     leader_info = Column(Text, default='')
     leader_manual = Column(Text, default='')
+    # 리더를 직접 임원으로 올린 날 (YYYY-MM-DD) — People in SAIT 임원 목록에 아직 없어도 임원으로 두고(퇴직 처리·리더로
+    # 되돌리기 안 함) 직책구분은 임원/Master. People in SAIT 에 임원으로 나오면 비운다
+    exec_manual = Column(String(10), default='')
     created_at = Column(DateTime, default=_now)
     updated_at = Column(DateTime, default=_now, onupdate=_now)
+
+
+class LeaderSnapshot(Base):
+    """리더급 현황 버전 — 유효일마다 현황 표 전체를 그대로 남긴다 (services/leader_versions.py).
+    같은 유효일로 다시 저장하면 그 버전을 바꾼다."""
+    __tablename__ = 'leader_snapshots'
+
+    id = Column(Integer, primary_key=True)
+    valid_date = Column(String(10), nullable=False, unique=True, index=True)  # 유효일 YYYY-MM-DD
+    rows = Column(Text, default='')  # JSON [{현황 칸..., 'person_id', 'role'}]
+    note = Column(String(300), default='')  # 'SAIT 불러오기' · '엑셀 업로드' · 직접 적은 메모
+    saved_by = Column(String(100), default='')
+    saved_at = Column(DateTime, default=_now)
 
 
 class HistoryTask(Base):

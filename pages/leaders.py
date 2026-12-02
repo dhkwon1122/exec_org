@@ -7,7 +7,7 @@ import dash_bootstrap_components as dbc
 from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import ui
-from services import auth, leader_sync, leaders
+from services import auth, leader_sync, leader_versions, leaders
 
 dash.register_page(__name__, path='/leaders', name='리더', title='업무 기록 · 리더')
 
@@ -97,6 +97,26 @@ def layout(**_):
                 dbc.Button([html.I(className='bi bi-person-plus me-1'), '직접 추가'], id='ldn-open', color='primary'),
             ], className='w-100'), md=4),
         ], className='g-2 mb-2'),
+        dbc.Card(dbc.CardBody([
+            html.Div([
+                html.Span([html.I(className='bi bi-clock-history me-1'), '유효일 버전'], className='fw-semibold small me-2'),
+                dbc.Select(id='ld-ver', value='', size='sm', style={'width': '280px'}, className='me-2',
+                           options=[{'label': '지금 현황', 'value': ''}]),
+                dbc.Button([html.I(className='bi bi-download me-1'), '이 버전 엑셀'], id='ld-ver-download', size='sm',
+                           color='secondary', outline=True, className='me-1', style={'display': 'none'}),
+                dbc.Button([html.I(className='bi bi-trash me-1'), '이 버전 지우기'], id='ld-ver-delete', size='sm',
+                           color='danger', outline=True, className='me-3', style={'display': 'none'}),
+                html.Span('지금 현황을', className='small text-muted me-1 ms-auto'),
+                dbc.Input(id='ld-ver-date', type='date', size='sm', style={'width': '150px'}, className='me-1'),
+                dbc.Input(id='ld-ver-note', size='sm', placeholder='메모 (예: 상반기 보임)', style={'width': '170px'},
+                          className='me-1'),
+                dbc.Button('유효일 버전으로 저장', id='ld-ver-save', size='sm', color='primary', outline=True,
+                           title='지금 표를 이 유효일 기준 현황으로 남깁니다 (같은 유효일이 있으면 바꿈). '
+                                 'SAIT 불러오기·엑셀 업로드로 현황이 바뀌면 오늘 날짜 버전이 자동으로 남습니다'),
+            ], className='d-flex align-items-center flex-wrap gap-1'),
+            html.Div(id='ld-ver-info', className='small mt-2'),
+        ], className='py-2'), className='mb-2'),
+        dcc.Download(id='ld-ver-dl'),
         dcc.Loading(dbc.Alert(id='ld-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
         html.Div([
             html.Span(id='ld-count', className='small text-muted me-auto'),
@@ -139,17 +159,108 @@ def _row(r: dict) -> dict:
     return {**{c: r[c] for c in leaders.STATUS_COLUMNS}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0}
 
 
-@callback(Output('ld-table', 'data'), Output('ld-count', 'children'),
-          Input('ld-q', 'value'), Input('ld-former', 'value'), Input('ld-refresh', 'data'))
-def render(q, former, _):
+def _version_row(r: dict) -> dict:
+    pid = r.get('person_id')
+    return {**{c: r.get(c, '') for c in leaders.STATUS_COLUMNS}, _LINK: f'[열기](/people/{pid})' if pid else '',
+            'id': f"v{pid or r.get('사원번호')}", 'former': 0}
+
+
+@callback(Output('ld-table', 'data'), Output('ld-count', 'children'), Output('ld-table', 'editable'),
+          Output('ld-table', 'row_selectable'),
+          Input('ld-q', 'value'), Input('ld-former', 'value'), Input('ld-refresh', 'data'), Input('ld-ver', 'value'))
+def render(q, former, _, ver):
+    if ver:  # 지난 버전 — 그때 표 그대로 (고칠 수 없음)
+        v = leader_versions.get(ver)
+        if v is None:
+            return [], '버전을 찾을 수 없습니다.', False, False
+        words = [w.lower() for w in (q or '').split()]
+        rows = [r for r in v['rows'] if all(any(w in str(x).lower() for x in r.values()) for w in words)]
+        return [_version_row(r) for r in rows], f"{v['valid_date']} 유효일 버전 · {len(rows)}명 (읽기 전용)", False, False
     rows = leaders.list_status(q or '', include_former=bool(former))
     if not rows:
         hint = ' — "People in SAIT에서 불러오기"나 "직접 추가"로 리더를 넣으세요.' if not q else ''
-        return [], '리더가 없습니다' + hint
+        return [], '리더가 없습니다' + hint, True, 'multi'
     kinds: dict[str, int] = {}
     for r in rows:
         kinds[r['직책구분'] or '-'] = kinds.get(r['직책구분'] or '-', 0) + 1
-    return [_row(r) for r in rows], f"{len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')'
+    return ([_row(r) for r in rows], f"{len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')',
+            True, 'multi')
+
+
+def _diff_view(d: dict, title: str):
+    """버전 비교 — 요약 한 줄과 펼쳐 보는 자세한 내용."""
+    if not leader_versions.has_changes(d):
+        return html.Div(f'{title}: 바뀐 것 없음', className='text-muted')
+    items = [html.Li(['새로 ', html.B(f"{r.get('성명')}"), f" ({r.get('직책구분') or ''} {r.get('부서명') or ''})".rstrip()])
+             for r in d['added']]
+    items += [html.Li(['빠짐 ', html.B(f"{r.get('성명')}"), f" ({r.get('직책구분') or ''} {r.get('부서명') or ''})".rstrip()])
+              for r in d['removed']]
+    items += [html.Li([html.B(c['name']), ' — ', '; '.join(f'{col}: {a or "(없음)"} → {b or "(없음)"}' for col, a, b in c['cols'])])
+              for c in d['changed']]
+    return html.Details([html.Summary(f"{title}: {leader_versions.summary(d)}"), html.Ul(items, className='mb-0 mt-1')])
+
+
+@callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'), Output('ld-ver-download', 'style'),
+          Output('ld-ver-delete', 'style'), Output('ld-ver-date', 'value'),
+          Input('ld-refresh', 'data'), Input('ld-ver', 'value'), State('ld-ver-date', 'value'))
+def versions(_, ver, day):
+    """버전 고르기 목록과 비교 — 지난 버전이면 그 직전 버전과, 지금 현황이면 마지막 버전과."""
+    from datetime import date
+    vs = leader_versions.list_versions()
+    opts = [{'label': '지금 현황', 'value': ''}] + [
+        {'label': f"{v['valid_date']} 유효 · {v['count']}명" + (f" · {v['note']}" if v['note'] else ''),
+         'value': v['valid_date']} for v in vs]
+    hide, show = {'display': 'none'}, {}
+    day = day or date.today().isoformat()
+    if ver:
+        v = leader_versions.get(ver)
+        if v is None:
+            return opts, '', hide, hide, day
+        head = html.Div(f"{v['valid_date']} 유효 버전 — 저장 {v['saved_at']} {v['saved_by']}".rstrip()
+                        + (f" · {v['note']}" if v['note'] else ''), className='text-muted')
+        prev = leader_versions.previous(ver)
+        cmp = _diff_view(leader_versions.diff(prev['rows'], v['rows']), f"직전 버전({prev['valid_date']})과 비교") if prev \
+            else html.Div('처음 버전입니다.', className='text-muted')
+        return opts, [head, cmp], show, show, day
+    if not vs:
+        return opts, html.Div('저장한 버전이 없습니다 — 유효일을 고르고 "유효일 버전으로 저장"을 누르면 지금 현황이 남습니다.',
+                              className='text-muted'), hide, hide, day
+    last = leader_versions.get(vs[0]['valid_date'])
+    cmp = _diff_view(leader_versions.diff(last['rows'], leader_versions.current_rows()),
+                     f"마지막 버전({last['valid_date']}) 이후 바뀐 점")
+    return opts, cmp, hide, hide, day
+
+
+@callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Output('ld-ver', 'value'),
+          Input('ld-ver-save', 'n_clicks'), Input('ld-ver-delete', 'n_clicks'),
+          State('ld-ver-date', 'value'), State('ld-ver-note', 'value'), State('ld-ver', 'value'),
+          State('ld-refresh', 'data'), prevent_initial_call=True)
+def keep_version(_s, _d, day, note, ver, r):
+    nu = no_update
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 5
+    if ctx.triggered_id == 'ld-ver-delete':
+        if not ver:
+            return (nu,) * 5
+        leader_versions.delete(ver)
+        return f'{ver} 유효일 버전을 지웠습니다.', True, 'secondary', (r or 0) + 1, ''
+    try:
+        v = leader_versions.save(day or '', by=auth.current_name(), note=note or '')
+    except ValueError as e:
+        return str(e), True, 'warning', nu, nu
+    return (f"지금 현황 {v['count']}명을 {v['valid_date']} 유효일 버전으로 저장했습니다.", True, 'success',
+            (r or 0) + 1, nu)
+
+
+@callback(Output('ld-ver-dl', 'data'), Input('ld-ver-download', 'n_clicks'), State('ld-ver', 'value'),
+          prevent_initial_call=True)
+def download_version(n, ver):
+    v = leader_versions.get(ver) if n and ver else None
+    if v is None:
+        return no_update
+    return dcc.send_bytes(leader_versions.export_xlsx(v), leader_versions.export_filename(v))
 
 
 @callback(Output('ld-saved', 'children'), Input('ld-table', 'data_timestamp'), State('ld-table', 'data'),
@@ -287,7 +398,7 @@ def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
         return (nu, nu, nu, *keep, nu, nu, nu, nu)
     keys = [k for vals in chosen for k in (vals or [])]
     try:
-        res = leader_sync.apply_leaders(keys)
+        res = leader_sync.apply_leaders(keys, by=auth.current_name())
     except leader_sync.SyncError as e:
         return (nu, nu, nu, *keep, str(e), True, 'danger', nu)
     parts = []
@@ -300,6 +411,8 @@ def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
     if 'extras' in keys:
         parts.append(f"경력 {res['career_added']}건 · 평가 {res['eval_changed']}건 · 리더십진단 {res['leadership_changed']}건")
     msg = ('반영했습니다 — ' + ' · '.join(parts)) if parts else '고른 제안이 없어 바꾸지 않았습니다.'
+    if res.get('version'):
+        msg += f" (현황이 바뀌어 {res['version']} 유효일 버전으로 남겼습니다)"
     return (False, None, True, *keep, msg, True, 'success' if parts else 'secondary', (r or 0) + 1)
 
 

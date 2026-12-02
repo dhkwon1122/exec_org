@@ -579,11 +579,21 @@ def plan_leaders() -> dict:
     return _run(apply=False)
 
 
-def apply_leaders(keys) -> dict:
+def _keep_version(res: dict, by: str = '') -> dict:
+    """반영으로 현황이 바뀌었으면 오늘 유효일 버전을 남긴다 (services/leader_versions.py)."""
+    from services import leader_versions
+    try:
+        v = leader_versions.save_if_changed(by=by, note='SAIT 불러오기')
+    except Exception:  # noqa: BLE001 — 버전 저장 때문에 불러오기가 실패하면 안 된다
+        v = None
+    return {**res, 'version': v['valid_date'] if v else ''}
+
+
+def apply_leaders(keys, by: str = '') -> dict:
     """plan_leaders 의 제안 중 keys 로 고른 것만 반영 (그 사이 바뀐 것은 지금 값으로 다시 맞춰 고른 것만)."""
-    return _run(list(keys or []), apply=True)
+    return _keep_version(_run(list(keys or []), apply=True), by)
 
 
 def sync_leaders() -> dict:
     """제안을 모두 반영 (테스트·스크립트용)."""
-    return _run(None, apply=True)
+    return _keep_version(_run(None, apply=True))

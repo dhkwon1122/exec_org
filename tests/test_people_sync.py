@@ -356,3 +356,38 @@ def test_sync_popup_field_checklist(env, monkeypatch, tmp_path):
     monkeypatch.setattr(page, 'ctx', SimpleNamespace(triggered_id='ps-fields'))
     assert sorted(page.choose_fields(['position', 'org'], plan)) == ['set:E001:org', 'set:E001:position']
     assert page.choose_fields([], plan) == []
+
+
+def test_new_executive_from_leader_keeps_record_and_survives_sync(env):
+    from services import leaders
+    people_sync.sync_people()
+    leader = store.create_person('최연구', position='CL4', role='leader', source_id='R100')
+    h = store.add_history(None, '최연구 리더 면담', '동향', person_ids=[leader['id']])
+    # 같은 사번으로 임원 추가 → 그 리더를 임원으로 (새로 만들지 않음, 기록 유지)
+    p = store.create_person('최연구', position='상무', org='AI센터', source_id='R100')
+    assert p['promoted'] and p['id'] == leader['id'] and p['role'] == '' and p['position'] == '상무'
+    assert p['exec_manual'] and store.get_history(h['id'])['people'][0]['id'] == leader['id']
+    assert [x['name'] for x in store.list_people() if x['name'] == '최연구'] == ['최연구']
+    assert next(r for r in leaders.list_status() if r['id'] == p['id'])['직책구분'] == '임원/Master'
+    # People in SAIT 임원 목록에는 아직 없음 → 퇴직 처리하지 않고, '빠진 임원'에도 넣지 않는다
+    r = people_sync.sync_people()
+    q = store.get_person(p['id'])
+    assert (q['role'], q['hr_state'], q['exec_manual'] != '') == ('', 'current', True) and '최연구 상무' not in r['missing']
+    # People in SAIT 에 임원으로 나오면 직접 올림 표시를 지운다
+    _researchers(env, ROWS[:-2] + [('R100', '최연구', 'AI센터', 'D02', '상무', '', 'yg.choi', '재직', '2026', '10', 'Y')])
+    people_sync.sync_people()
+    assert store.get_person(p['id'])['exec_manual'] == ''
+    # 임원이 있는 사번으로 리더 추가 / 다른 임원 추가는 막는다
+    with pytest.raises(ValueError, match='임원 최연구'):
+        store.create_person('최연구', role='leader', source_id='R100')
+    with pytest.raises(ValueError, match='이미 임원'):
+        store.create_person('다른이름', source_id='R100')
+
+
+def test_demote_only_manual_promotion():
+    leader = store.create_person('이리더', role='leader', source_id='L001')
+    store.promote_leader(leader['id'])
+    assert store.demote_to_leader(leader['id'])['role'] == 'leader'
+    execu = store.create_person('김임원', source_id='E777')
+    with pytest.raises(ValueError, match='직접 임원으로 올린'):
+        store.demote_to_leader(execu['id'])

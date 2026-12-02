@@ -1482,6 +1482,7 @@ def _person_dict(p: Person) -> dict:
         'source_id': p.source_id or '', 'synced_at': _dt(p.synced_at),
         'created_at': _dt(p.created_at), 'updated_at': _dt(p.updated_at),
         'role': p.role or '', 'assignment': p.assignment or '', 'org_path': p.org_path or '',
+        'exec_manual': p.exec_manual or '',
         **hr, **hr_figures(hr['birth_year'], hr['hire_date'], hr['promotion_date']),
         # 재직 중 = People in SAIT 현재 임원, 또는 사번 없이 직접 등록해 추적 중인 임원
         'employed': hr['hr_state'] == 'current' or (hr['hr_state'] == '' and bool(p.active)),
@@ -1490,18 +1491,66 @@ def _person_dict(p: Person) -> dict:
 
 def create_person(name: str, position: str = '', org: str = '', aliases: list[str] | str = '',
                   note: str = '', role: str = '', assignment: str = '', source_id: str = '') -> dict:
-    """role: '' 임원 / 'leader' 리더 (services/leader_sync.py)."""
+    """role: '' 임원 / 'leader' 리더 (services/leader_sync.py).
+    임원을 추가하는데 같은 사번의 리더가 있으면 새로 만들지 않고 그 리더를 임원으로 올린다 (promote_leader —
+    리더였을 때의 기록·경력·평가를 그대로 이어 본다). 결과에 'promoted': True."""
     name = (name or '').strip()
     if not name:
         raise ValueError('이름을 입력하세요.')
     with db.SessionLocal() as s:
         source_id = norm_sid(source_id)
-        if source_id and s.scalar(select(Person.id).where(Person.source_id == source_id)):
-            raise ValueError(f'사번 {source_id} 인 사람이 이미 있습니다.')
+        other = s.scalar(select(Person).where(Person.source_id == source_id)) if source_id else None
+        if other is not None:
+            if other.role == 'leader' and (role or '') != 'leader':
+                s.close()
+                return {**promote_leader(other.id, name=name, position=position, org=org, aliases=aliases,
+                                         note=note), 'promoted': True}
+            kind = '리더' if other.role == 'leader' else '임원'
+            hint = ' — 리더급 현황에는 임원도 함께 나옵니다.' if kind == '임원' and role == 'leader' else ''
+            raise ValueError(f'사번 {source_id} 은(는) 이미 {kind} {other.name} 에게 있습니다{hint}')
         p = Person(name=name, position=(position or '').strip(), org=(org or '').strip(),
                    aliases=_join_keywords(aliases), note=note or '', role=role or '',
                    assignment=(assignment or '').strip(), source_id=source_id)
         s.add(p)
+        s.commit()
+        return _person_dict(p)
+
+
+def promote_leader(person_id: int, name: str = '', position: str = '', org: str = '', aliases='',
+                   note: str = '') -> dict:
+    """리더를 임원으로 — 같은 사람(사번)이라 기록·경력·평가·리더십진단을 그대로 둔 채 임원 목록으로 옮긴다.
+    People in SAIT 임원 목록에 아직 없어도(이번에 임원이 된 사람) 임원으로 유지한다 (exec_manual).
+    적은 값(이름·직위·소속·메모)은 덮어쓰고, 별칭은 더한다."""
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        if p is None:
+            raise ValueError('리더를 찾을 수 없습니다.')
+        if p.role != 'leader':
+            raise ValueError(f'{p.name} 은(는) 이미 임원입니다.')
+        p.role = ''
+        p.exec_manual = date.today().isoformat()
+        p.hr_state = 'current' if p.source_id else ''
+        p.active = True
+        for k, v in (('name', name), ('position', position), ('org', org)):
+            if (v or '').strip():
+                setattr(p, k, v.strip())
+        if (note or '').strip():
+            p.note = ((p.note or '') + ('\n' if p.note else '') + note.strip())
+        if aliases:
+            p.aliases = _join_keywords(_tags(p.aliases) + _tags(_join_keywords(aliases)))
+        s.commit()
+        return _person_dict(p)
+
+
+def demote_to_leader(person_id: int) -> dict:
+    """직접 임원으로 올린 사람을 다시 리더로 (잘못 올렸을 때). People in SAIT 에서 온 임원은 되돌리지 않는다."""
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        if p is None:
+            raise ValueError('임원을 찾을 수 없습니다.')
+        if p.role == 'leader' or not p.exec_manual:
+            raise ValueError('직접 임원으로 올린 사람만 리더로 되돌릴 수 있습니다.')
+        p.role, p.exec_manual = 'leader', ''
         s.commit()
         return _person_dict(p)
 
@@ -1527,7 +1576,9 @@ def update_person(person_id: int, **fields) -> dict:
                     raise ValueError(f'이미 사번({p.source_id})이 있습니다 — 사번은 비어 있을 때만 채울 수 있습니다.')
                 other = s.scalar(select(Person).where(Person.source_id == sid, Person.id != p.id))
                 if other is not None:
-                    raise ValueError(f'사번 {sid} 은(는) 이미 {other.name} 에게 있습니다.')
+                    tip = (f' — {other.name} 이(가) 리더라면 리더 화면에서 "임원으로 올리기"를 쓰세요 (기록이 이어집니다).'
+                           if other.role == 'leader' and p.role != 'leader' else '')
+                    raise ValueError(f'사번 {sid} 은(는) 이미 {other.name} 에게 있습니다{tip}')
                 p.source_id = sid
         if 'active' in fields:
             p.active = bool(fields['active'])

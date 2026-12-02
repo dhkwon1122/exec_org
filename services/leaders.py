@@ -66,6 +66,8 @@ def _status_of(p: Person) -> tuple[dict, set]:
             return manual[c]
         return info.get(c) or base.get(c, '')
     row = {c: str(pick(c) or '') for c in STATUS_COLUMNS}
+    if p.role != 'leader' and p.exec_manual and '직책구분' not in manual:  # 직접 임원으로 올림 — 원천은 아직 리더
+        row['직책구분'] = '임원/Master'
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
     return row, {c for c in manual if c in STATUS_COLUMNS and c not in FROM_DB}

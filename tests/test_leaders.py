@@ -393,3 +393,43 @@ def test_start_date_format_and_tenure_years(env):
     assert park['보직 수행시작일'] == '2020-01-02' and park['edited'] == ['보직 수행시작일']
     with pytest.raises(ValueError):
         leaders.save_status(park['id'], '보직 수행기간', '9.9년')
+
+
+def test_leader_status_versions_by_valid_date():
+    from services import leader_versions, leaders, store
+    a = store.create_person('가리더', position='CL3', role='leader', source_id='L1')
+    store.create_person('나리더', position='CL3', role='leader', source_id='L2')
+    leaders.save_status(a['id'], '과제구분', '선행')
+    v1 = leader_versions.save('2026-06-30', by='나', note='상반기')
+    assert (v1['valid_date'], v1['count'], v1['note']) == ('2026-06-30', 2, '상반기')
+    # 현황이 바뀜 → 새 유효일 버전
+    leaders.save_status(a['id'], '과제구분', '양산')
+    store.create_person('다리더', role='leader', source_id='L3')
+    v2 = leader_versions.save('2026-12-31')
+    assert [v['valid_date'] for v in leader_versions.list_versions()] == ['2026-12-31', '2026-06-30']
+    assert leader_versions.as_of('2026-09-01')['valid_date'] == '2026-06-30'
+    assert leader_versions.as_of('2026-01-01') is None
+    old = leader_versions.get('2026-06-30')
+    assert next(r for r in old['rows'] if r['성명'] == '가리더')['과제구분'] == '선행'  # 그때 값 그대로
+    d = leader_versions.diff(old['rows'], leader_versions.get('2026-12-31')['rows'])
+    assert [r['성명'] for r in d['added']] == ['다리더'] and d['removed'] == []
+    assert d['changed'] == [{'name': '가리더', 'key': 'L1', 'cols': [('과제구분', '선행', '양산')]}]
+    assert leader_versions.summary(d) == '새로 1명 · 바뀜 1명'
+    # 같은 유효일로 다시 저장하면 바꾼다, 바뀐 게 없으면 자동 저장은 건너뛴다
+    assert leader_versions.save('2026-12-31', note='다시')['note'] == '다시' and len(leader_versions.list_versions()) == 2
+    assert leader_versions.export_xlsx(old)[:2] == b'PK'
+    with pytest.raises(ValueError):
+        leader_versions.save('12월 말')
+    leader_versions.delete('2026-12-31')
+    assert [v['valid_date'] for v in leader_versions.list_versions()] == ['2026-06-30']
+    assert v2['count'] == 3
+
+
+def test_save_if_changed_keeps_one_version_a_day():
+    from services import leader_versions, leaders, store
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    assert leader_versions.save_if_changed(note='SAIT 불러오기')['count'] == 1
+    assert leader_versions.save_if_changed() is None  # 그대로면 남기지 않음
+    leaders.save_status(a['id'], '과제구분', '선행')
+    v = leader_versions.save_if_changed(note='엑셀 업로드')
+    assert v['note'] == '엑셀 업로드' and len(leader_versions.list_versions()) == 1  # 오늘 버전을 바꿈
