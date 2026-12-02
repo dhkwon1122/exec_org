@@ -465,3 +465,12 @@ body {
 .work-control { display: flex; }
 /* 드롭다운의 투명한 키보드 포커스 입력이 좁은 칸의 너비를 넘기지 않게 한다. */
 .dash-dropdown-wrapper > .dash-dropdown-focus-target { width: 1px; height: 1px; padding: 0; border: 0; }
+
+/* PC 작성 창: 본문·필수 항목을 먼저, 부가 설정은 접고 저장 동작은 하단에 유지한다. */
+.compose-options { border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; }
+.compose-options > summary { font-size: .9rem; }
+.compose-context { display: flex; flex-wrap: wrap; gap: 6px; }
+.compose-context-chip { background: var(--app-accent-soft); border-radius: 6px; padding: 4px 8px;
+  font-size: .83rem; max-width: 100%; overflow-wrap: anywhere; }
+#rc-modal .modal-footer, #tc-modal .modal-footer { background: var(--app-surface); gap: 8px; flex-shrink: 0; }
+#rc-modal .record-content { min-height: 220px; resize: vertical; }
