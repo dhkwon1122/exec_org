@@ -480,3 +480,45 @@ def test_edit_roster_by_reference_date():
     r = leader_versions.get('2026-07-01')['rows'][0]
     assert (r['보직 수행시작일'], r['보직 수행기간']) == ('2025-07-01', '1.0년')
     assert {c['id'] for c in leaders.people_choices()} == {a['id'], b['id']}
+
+
+def test_columns_per_reference_date(tmp_path, monkeypatch):
+    from datetime import date
+    from services import leader_versions, leaders, store
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    assert leaders.live_columns() == leaders.STATUS_COLUMNS
+    # 오늘 기준: 칸을 숨기고 '승진 예정' 칸을 더해 값을 적는다
+    cols = ['성명', 'CL', '직책구분', '승진 예정']
+    leader_versions.set_columns('', cols)
+    assert leaders.live_columns() == cols
+    leaders.save_status(a['id'], '승진 예정', '2027 상무')
+    row = next(r for r in leaders.list_status() if r['id'] == a['id'])
+    assert row['승진 예정'] == '2027 상무'
+    with pytest.raises(ValueError, match='없는 칸'):
+        leaders.save_status(a['id'], '아무 칸', 'x')
+    # 지난 기준일 — 버전이 없으면 오늘 칸을 가져오고, 칸을 바꾸면 그날 버전만
+    assert leader_versions.columns_for('2026-03-01') == cols
+    leader_versions.set_columns('2026-03-01', ['성명', 'CL', 'Platform'])
+    v = leader_versions.get('2026-03-01')
+    assert v['columns'] == ['성명', 'CL', 'Platform'] and leaders.live_columns() == cols
+    # 그 뒤 기준일은 3월 칸을 물려받는다, 엑셀도 그 칸으로
+    assert leader_versions.columns_for('2026-06-01') == ['성명', 'CL', 'Platform']
+    from openpyxl import load_workbook
+    import io
+    ws = load_workbook(io.BytesIO(leader_versions.export_xlsx(v))).active
+    assert [c.value for c in ws[1]] == ['성명', 'CL', 'Platform']
+    # 숨겨도 값은 남는다 — 더한 칸을 빼도 다시 넣으면 그대로
+    leader_versions.set_columns('', ['성명', 'CL'])
+    assert next(r for r in leaders.list_status() if r['id'] == a['id'])['승진 예정'] == '2027 상무'
+    assert '승진 예정' in leader_versions.known_columns() or leaders.custom_columns() == []
+    # 성명은 늘 남는다, 오늘 버전 자동 저장도 오늘 칸으로
+    assert leaders.clean_columns(['CL']) == ['성명', 'CL']
+    leader_versions.save_if_changed()
+    assert leader_versions.get(date.today().isoformat())['columns'] == ['성명', 'CL']
+    # 그날 칸에 있는 더한 칸은 그 버전에서 고칠 수 있다
+    leader_versions.set_columns('2026-03-01', ['성명', '비고'])
+    leader_versions.edit_cell('2026-03-01', str(a['id']), '비고', '휴직 복귀')
+    assert leader_versions.get('2026-03-01')['rows'][0]['비고'] == '휴직 복귀'
+    with pytest.raises(ValueError):
+        leader_versions.edit_cell('2026-03-01', str(a['id']), 'CL', 'CL5')  # 그날 숨긴 칸

@@ -34,30 +34,43 @@ def current_rows(valid_date: str = '') -> list[dict]:
     day = date.fromisoformat(valid_date) if valid_date else date.today()
     out = []
     for r in leaders.list_status():
-        row = {c: r[c] for c in leaders.STATUS_COLUMNS}
+        row = {c: v for c, v in r.items() if c not in leaders._META}  # 기본 칸 + 더한 칸
         if row.get('보직 수행시작일'):
             row['보직 수행기간'] = leaders.tenure_years(row['보직 수행시작일'], today=day)
         out.append({**row, 'person_id': r['id'], 'role': r['role']})
     return out
 
 
+def _cols_of(v: LeaderSnapshot) -> list[str]:
+    try:
+        cols = json.loads(v.columns or '[]')
+    except ValueError:
+        cols = []
+    return leaders.clean_columns(cols) if cols else list(leaders.STATUS_COLUMNS)
+
+
 def _dict(v: LeaderSnapshot, with_rows: bool = False) -> dict:
     rows = json.loads(v.rows or '[]')
     d = {'id': v.id, 'valid_date': v.valid_date, 'note': v.note or '', 'saved_by': v.saved_by or '',
-         'saved_at': v.saved_at.strftime('%Y-%m-%d %H:%M') if v.saved_at else '', 'count': len(rows)}
+         'saved_at': v.saved_at.strftime('%Y-%m-%d %H:%M') if v.saved_at else '', 'count': len(rows),
+         'columns': _cols_of(v)}
     return {**d, 'rows': rows} if with_rows else d
 
 
-def save(valid_date: str, by: str = '', note: str = '', rows: list[dict] | None = None) -> dict:
-    """지금 현황(또는 rows)을 유효일 버전으로 — 같은 유효일이 있으면 그 버전을 바꾼다."""
+def save(valid_date: str, by: str = '', note: str = '', rows: list[dict] | None = None,
+         columns: list[str] | None = None) -> dict:
+    """지금 현황(또는 rows)을 유효일 버전으로 — 같은 유효일이 있으면 그 버전을 바꾼다.
+    columns: 이 기준일에 보이는 칸 (안 주면 그 버전의 칸, 새 버전이면 columns_for — 전 버전 또는 오늘 기준 칸)."""
     valid_date = _check_date(valid_date)
     rows = current_rows(valid_date) if rows is None else rows
+    cols = leaders.clean_columns(columns) if columns is not None else columns_for(valid_date)
     with db.SessionLocal() as s:
         v = s.scalar(select(LeaderSnapshot).where(LeaderSnapshot.valid_date == valid_date))
         if v is None:
             v = LeaderSnapshot(valid_date=valid_date)
             s.add(v)
         v.rows = json.dumps(rows, ensure_ascii=False)
+        v.columns = json.dumps(cols, ensure_ascii=False)
         v.note = (note or '').strip()[:300]
         v.saved_by = (by or '')[:100]
         v.saved_at = datetime.now().replace(microsecond=0)
@@ -116,6 +129,38 @@ def rows_for(day: str) -> tuple[list[dict], str]:
     return current_rows(day), 'live'
 
 
+def columns_for(day: str) -> list[str]:
+    """기준일에 보이는 칸 — 그날 버전의 칸, 없으면 그 전 버전의 칸, 그것도 없으면 오늘 기준 칸.
+    오늘은 늘 오늘 기준 칸(leaders.live_columns)."""
+    if not day or day == date.today().isoformat():
+        return leaders.live_columns()
+    v = get(day) or as_of(day)
+    return v['columns'] if v else leaders.live_columns()
+
+
+def set_columns(day: str, columns: list[str], by: str = '') -> list[str]:
+    """기준일의 칸을 바꾼다 — 오늘이면 오늘 기준 칸, 다른 날이면 그날 버전에 (버전이 없으면 가져온 명단으로 만든다).
+    숨긴 칸의 값은 지우지 않는다 (다시 보이게 하면 그대로)."""
+    cols = leaders.clean_columns(columns)
+    if not day or day == date.today().isoformat():
+        return leaders.set_live_columns(cols)
+    rows, _ = rows_for(day)
+    prev = get(day)
+    save(day, by=by, note=prev['note'] if prev else '칸 바꿈', rows=rows, columns=cols)
+    return cols
+
+
+def known_columns() -> list[str]:
+    """지금까지 쓴 더한 칸 이름 — 오늘 기준 칸과 모든 버전 (칸 고르기에서 다시 고를 수 있게)."""
+    names = list(leaders.custom_columns())
+    with db.SessionLocal() as s:
+        for v in s.scalars(select(LeaderSnapshot).order_by(LeaderSnapshot.valid_date)):
+            for c in leaders.custom_columns(_cols_of(v)):
+                if c not in names:
+                    names.append(c)
+    return names
+
+
 def _with_tenure(r: dict, day: str) -> dict:
     start = r.get('보직 수행시작일') or ''
     return {**r, '보직 수행기간': leaders.tenure_years(start, today=date.fromisoformat(day)) if start else ''}
@@ -135,7 +180,7 @@ def row_key(r: dict) -> str:
 
 def edit_cell(day: str, key: str, column: str, value: str, by: str = '') -> dict:
     """기준일 버전의 한 칸을 고친다 (그날 버전이 없으면 가져온 줄로 만든 뒤). 보직 수행기간은 시작일로 계산."""
-    if column not in leaders.STATUS_COLUMNS or column in SKIP_COMPARE:
+    if column not in columns_for(day) or column in SKIP_COMPARE:
         raise ValueError(f'고칠 수 없는 칸입니다: {column}')
     value = str(value if value is not None else '').strip()
     if column == '보직 수행시작일':
@@ -197,7 +242,9 @@ def _key(r: dict) -> str:
 def diff(old: list[dict], new: list[dict]) -> dict:
     """{'added': [줄], 'removed': [줄], 'changed': [{'name', 'key', 'cols': [(칸, 이전, 이후)]}]}"""
     before, after = {_key(r): r for r in old or []}, {_key(r): r for r in new or []}
-    cols = [c for c in leaders.STATUS_COLUMNS if c not in SKIP_COMPARE]
+    extra = [c for r in list(before.values()) + list(after.values()) for c in r
+             if c not in leaders.STATUS_COLUMNS and c not in leaders._META]
+    cols = [c for c in list(leaders.STATUS_COLUMNS) + list(dict.fromkeys(extra)) if c not in SKIP_COMPARE]
     changed = []
     for k in after.keys() & before.keys():
         d = [(c, str(before[k].get(c) or ''), str(after[k].get(c) or '')) for c in cols
@@ -218,8 +265,8 @@ def save_if_changed(by: str = '', note: str = '') -> dict | None:
     today = date.today().isoformat()
     rows = current_rows(today)
     last = as_of(today)
-    if last is not None and not has_changes(diff(last['rows'], rows)):
-        return None
+    if last is not None and not has_changes(diff(last['rows'], rows)) and last['columns'] == leaders.live_columns():
+        return None  # 줄도 칸도 그대로
     return save(today, by=by, note=note, rows=rows)
 
 
@@ -239,13 +286,14 @@ def export_xlsx(version: dict) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = f"리더급 현황 {version['valid_date']}"[:31]
-    ws.append(leaders.STATUS_COLUMNS)
+    cols = version.get('columns') or leaders.STATUS_COLUMNS  # 그 기준일에 보이던 칸
+    ws.append(cols)
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.fill = PatternFill('solid', fgColor='E8EEF7')
     for r in version['rows']:
-        ws.append([r.get(c, '') for c in leaders.STATUS_COLUMNS])
-    for i, c in enumerate(leaders.STATUS_COLUMNS, 1):
+        ws.append([r.get(c, '') for c in cols])
+    for i, c in enumerate(cols, 1):
         ws.column_dimensions[get_column_letter(i)].width = max(8, min(30, len(c) * 2 + 2))
     ws.freeze_panes = 'A2'
     buf = io.BytesIO()

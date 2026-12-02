@@ -24,6 +24,52 @@ KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', '보직�
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
 
 
+# ── 보이는 칸 (오늘 기준) — 기본 칸을 숨기거나 칸을 더한다. 기준일 버전은 저마다 칸 목록을 가진다(leader_versions) ──
+_COLUMNS_FILE = 'leader_columns.json'
+_META = {'id', 'role', 'former', 'edited', '_order', 'person_id'}
+
+
+def _columns_path() -> str:
+    import os
+    return os.path.join(db.DATA_DIR, _COLUMNS_FILE)
+
+
+def clean_columns(cols) -> list[str]:
+    """칸 목록 정리 — 이름 앞뒤 공백·중복·빈 이름을 빼고, 성명 칸은 늘 남긴다."""
+    out = []
+    for c in cols or []:
+        c = str(c or '').strip()[:40]
+        if c and c not in out and c not in _META and not c.startswith('_') and c != '상세':
+            out.append(c)
+    if '성명' not in out:
+        out.insert(0, '성명')
+    return out
+
+
+def live_columns() -> list[str]:
+    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부)."""
+    try:
+        with open(_columns_path(), encoding='utf-8') as f:
+            cols = json.load(f).get('columns')
+        return clean_columns(cols) if cols else list(STATUS_COLUMNS)
+    except (OSError, ValueError, AttributeError):
+        return list(STATUS_COLUMNS)
+
+
+def set_live_columns(cols) -> list[str]:
+    import os
+    cols = clean_columns(cols)
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(_columns_path(), 'w', encoding='utf-8') as f:
+        json.dump({'columns': cols}, f, ensure_ascii=False)
+    return cols
+
+
+def custom_columns(cols=None) -> list[str]:
+    """더한 칸 (기본 칸이 아닌 것)."""
+    return [c for c in (live_columns() if cols is None else cols) if c not in STATUS_COLUMNS]
+
+
 def norm_start_date(v) -> str:
     """보직 수행시작일 → 'YYYY-MM-DD' (2023.3.1 · 20230301 · 2023/3/1 · 2023-03 → 2023-03-01). 못 읽으면 그대로."""
     s = str(v if v is not None else '').strip()
@@ -66,11 +112,14 @@ def _status_of(p: Person) -> tuple[dict, set]:
             return manual[c]
         return info.get(c) or base.get(c, '')
     row = {c: str(pick(c) or '') for c in STATUS_COLUMNS}
+    for c, v in manual.items():  # 더한 칸 (화면에서 적은 값 — 숨겨도 남는다)
+        if c not in STATUS_COLUMNS and c not in _META and not c.startswith('_'):
+            row[c] = str(v or '')
     if p.role != 'leader' and p.exec_manual and '직책구분' not in manual:  # 직접 임원으로 올림 — 원천은 아직 리더
         row['직책구분'] = '임원/Master'
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
-    return row, {c for c in manual if c in STATUS_COLUMNS and c not in FROM_DB}
+    return row, {c for c in manual if c not in FROM_DB and not c.startswith('_')}
 
 
 def list_status(query: str = '', include_former: bool = False) -> list[dict]:
@@ -103,7 +152,7 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
 
 def save_status(person_id: int, column: str, value: str) -> None:
     """현황 칸 하나를 고친다 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
-    if column not in STATUS_COLUMNS:
+    if column not in STATUS_COLUMNS and column not in custom_columns():
         raise ValueError(f'없는 칸입니다: {column}')
     if column in FROM_DB:
         raise ValueError(f'{column} 은(는) 자동으로 채우는 칸(사번으로 읽거나 계산)이라 고칠 수 없습니다.')
@@ -372,7 +421,8 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     evals = _latest_evals(ids) if 'eval' in options else {}
     lead = _latest_leadership(ids) if 'lead' in options else {}
     extra = [col for k, (_, cols) in EXTRA_COLUMNS.items() if k in options for col in cols]
-    header = STATUS_COLUMNS + [h for h, _ in extra] + (['상태'] if include_former else [])
+    shown = live_columns()  # 화면에서 고른 칸 그대로
+    header = shown + [h for h, _ in extra] + (['상태'] if include_former else [])
 
     def extra_value(r, key):
         if key == '_eval':
@@ -384,9 +434,9 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     wb = Workbook()
     wb.remove(wb.active)
     _sheet(wb, '리더급 현황', header,
-           [[r[c] for c in STATUS_COLUMNS] + [extra_value(r, k) for _, k in extra]
+           [[r.get(c, '') for c in shown] + [extra_value(r, k) for _, k in extra]
             + (['지난 리더' if r['former'] else ''] if include_former else []) for r in rows],
-           _STATUS_WIDTHS + [12] * (len(header) - len(STATUS_COLUMNS)))
+           [dict(zip(STATUS_COLUMNS, _STATUS_WIDTHS)).get(c, 14) for c in shown] + [12] * (len(header) - len(shown)))
     if 'career' in options:
         _sheet(wb, '경력·발령', ['성명', '사원번호', '구분', '날짜', '직급', '조직', '발령', '직책'],
                [[r['성명'], r['사원번호'], c['kind'], c['date'], c['position'], c['org'], c['title'], c['assignment']]

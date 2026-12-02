@@ -47,6 +47,26 @@ def layout(**_):
             ]),
         ], id='lx-modal', is_open=False),
         dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle('칸 고르기')),
+            dbc.ModalBody([
+                html.Div(id='lc-head', className='small mb-2'),
+                html.Div('기본 칸', className='fw-semibold small mb-1'),
+                dbc.Checklist(id='lc-base', options=[{'label': c, 'value': c} for c in leaders.STATUS_COLUMNS],
+                              value=[], inline=True, className='small ms-2 mb-3'),
+                html.Div('더한 칸', className='fw-semibold small mb-1'),
+                dbc.Checklist(id='lc-custom', options=[], value=[], inline=True, className='small ms-2 mb-2'),
+                dbc.InputGroup([
+                    dbc.Input(id='lc-new', placeholder='새 칸 이름 (예: 승진 예정, 비고)', size='sm'),
+                    dbc.Button('칸 더하기', id='lc-add', size='sm', color='secondary', outline=True),
+                ], size='sm', className='mb-2'),
+                html.Div('체크를 풀면 표에서 숨기기만 합니다 — 적어 둔 값은 남아 다시 체크하면 그대로 보입니다. '
+                         '더한 칸은 표에서 바로 적을 수 있고, 엑셀 내보내기에도 같은 칸이 나갑니다.', className='small text-muted'),
+                dbc.Alert(id='lc-error', color='warning', is_open=False, className='small py-1 mt-2 mb-0'),
+            ]),
+            dbc.ModalFooter([dbc.Button('취소', id='lc-cancel', color='secondary', outline=True),
+                             dbc.Button('이 기준일에 적용', id='lc-save', color='primary')]),
+        ], id='lc-modal', is_open=False),
+        dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('People in SAIT 리더 변경 제안')),
             dbc.ModalBody([
                 html.Div(id='lp-head', className='mb-2'),
@@ -128,6 +148,9 @@ def layout(**_):
                        title='고른 사람을 이 기준일 명단에서 뺍니다 — 사람·기록은 지우지 않고, 다른 기준일 명단도 그대로. '
                              '아래 "명단에 넣기"로 되돌릴 수 있습니다'),
             dcc.ConfirmDialog(id='ld-delete-confirm'),
+            dbc.Button([html.I(className='bi bi-layout-three-columns me-1'), '칸 고르기'], id='lc-open', size='sm',
+                       color='secondary', outline=True, className='me-1',
+                       title='이 기준일 표에 보일 칸을 고르고, 필요한 칸을 더합니다 (기준일마다 따로)'),
             dbc.Button([html.I(className='bi bi-file-earmark-excel me-1'), '엑셀 내보내기'], id='lx-open', size='sm',
                        color='primary', title='오늘 기준 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서'),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
@@ -163,25 +186,25 @@ def layout(**_):
     ])
 
 
-def _row(r: dict) -> dict:
+def _row(r: dict, cols: list[str]) -> dict:
     link = f"[{'지난 리더' if r['former'] else '열기'}](/people/{r['id']})"
-    return {**{c: r[c] for c in leaders.STATUS_COLUMNS}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0}
+    return {**{c: r.get(c, '') for c in cols}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0}
 
 
 def _is_today(day: str | None) -> bool:
     return not day or day == date.today().isoformat()
 
 
-def _columns(live: bool) -> list[dict]:
-    """오늘 기준(실시간)에서는 사번으로 읽는 칸을 잠그고, 지난·앞 기준일 버전에서는 계산 칸(보직 수행기간)만 잠근다."""
+def _columns(live: bool, cols: list[str]) -> list[dict]:
+    """보이는 칸 — 오늘 기준(실시간)에서는 사번으로 읽는 칸을 잠그고, 지난·앞 기준일 버전에서는 계산 칸(보직 수행기간)만 잠근다."""
     locked = leaders.FROM_DB if live else leader_versions.SKIP_COMPARE
-    return [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in leaders.STATUS_COLUMNS] \
+    return [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in cols] \
         + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}]
 
 
-def _version_row(r: dict) -> dict:
+def _version_row(r: dict, cols: list[str]) -> dict:
     pid = r.get('person_id')
-    return {**{c: r.get(c, '') for c in leaders.STATUS_COLUMNS}, _LINK: f'[열기](/people/{pid})' if pid else '',
+    return {**{c: r.get(c, '') for c in cols}, _LINK: f'[열기](/people/{pid})' if pid else '',
             'id': leader_versions.row_key(r), 'former': 0}
 
 
@@ -198,20 +221,22 @@ def _render(q, former, day):
     if not _is_today(day):  # 기준일 명단 — 그날 버전(없으면 그 전 버전·지금 현황을 가져와 보여 줌)
         try:
             rows, _src = leader_versions.rows_for(day)
+            cols = leader_versions.columns_for(day)
         except ValueError as e:
-            return [], str(e), _columns(False), []
+            return [], str(e), _columns(False, list(leaders.STATUS_COLUMNS)), []
         words = [w.lower() for w in (q or '').split()]
         rows = [r for r in rows if all(any(w in str(x).lower() for x in r.values()) for w in words)]
-        return [_version_row(r) for r in rows], f'{day} 기준 {len(rows)}명', _columns(False), []
+        return [_version_row(r, cols) for r in rows], f'{day} 기준 {len(rows)}명', _columns(False, cols), []
+    cols = leaders.live_columns()
     rows = leaders.list_status(q or '', include_former=bool(former))
     if not rows:
         hint = ' — "People in SAIT에서 불러오기"나 "직접 추가"로 리더를 넣으세요.' if not q else ''
-        return [], '리더가 없습니다' + hint, _columns(True), []
+        return [], '리더가 없습니다' + hint, _columns(True, cols), []
     kinds: dict[str, int] = {}
     for r in rows:
         kinds[r['직책구분'] or '-'] = kinds.get(r['직책구분'] or '-', 0) + 1
-    return ([_row(r) for r in rows], f"오늘 기준 {len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')',
-            _columns(True), [])
+    return ([_row(r, cols) for r in rows], f"오늘 기준 {len(rows)}명 (" + ' · '.join(f'{k} {n}' for k, n in kinds.items()) + ')',
+            _columns(True, cols), [])
 
 
 def _diff_view(d: dict, title: str):
@@ -335,7 +360,7 @@ def save_edit(_ts, rows, prev, day, r):
         old = before.get(r_['id'])
         if old is None:
             continue
-        for c in leaders.STATUS_COLUMNS:
+        for c in [k for k in r_ if k not in (_LINK, 'id', 'former')]:
             if (r_.get(c) or '') != (old.get(c) or ''):
                 if _is_today(day):
                     leaders.save_status(r_['id'], c, r_.get(c) or '')
@@ -514,3 +539,50 @@ def add(_o, _c, _s, name, assignment, sid, org, r):
     except ValueError as e:
         return nu, str(e), True, nu, nu, nu, nu, nu
     return False, '', False, (r or 0) + 1, nu, nu, nu, nu
+
+
+@callback(Output('lc-modal', 'is_open'), Output('lc-head', 'children'), Output('lc-base', 'value'),
+          Output('lc-custom', 'options'), Output('lc-custom', 'value'), Output('lc-new', 'value'),
+          Output('lc-error', 'children'), Output('lc-error', 'is_open'),
+          Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('lc-open', 'n_clicks'), Input('lc-cancel', 'n_clicks'), Input('lc-save', 'n_clicks'),
+          Input('lc-add', 'n_clicks'),
+          State('ld-date', 'value'), State('lc-base', 'value'), State('lc-custom', 'options'),
+          State('lc-custom', 'value'), State('lc-new', 'value'), State('ld-refresh', 'data'),
+          prevent_initial_call=True)
+def pick_columns(_o, _c, _s, _a, day, base, opts, custom, new, r):
+    """칸 고르기 — 기준일마다 따로 (오늘은 오늘 기준 칸, 다른 날은 그날 버전의 칸)."""
+    nu = no_update
+    trig = ctx.triggered_id
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 9
+    if trig == 'lc-open':
+        cols = leader_versions.columns_for(day if not _is_today(day) else '')
+        names = list(dict.fromkeys(leader_versions.known_columns() + leaders.custom_columns(cols)))
+        when = '오늘 기준' if _is_today(day) else f'{day} 기준'
+        head = f'{when} 표의 칸입니다. 바꾸면 {when}에만 적용됩니다' + ('' if _is_today(day) else
+                                                                 ' (그날 버전이 없으면 가져온 명단으로 만듭니다)') + '.'
+        return (True, head, [c for c in leaders.STATUS_COLUMNS if c in cols],
+                [{'label': n, 'value': n} for n in names], [c for c in cols if c not in leaders.STATUS_COLUMNS],
+                '', '', False, nu)
+    if trig == 'lc-cancel':
+        return (False,) + (nu,) * 8
+    if trig == 'lc-add':
+        name = (new or '').strip()
+        if not name:
+            return (nu,) * 6 + ('추가할 칸 이름을 적으세요.', True, nu)
+        if name in leaders.STATUS_COLUMNS:
+            return (nu, nu, sorted(set(base or []) | {name}, key=leaders.STATUS_COLUMNS.index), nu, nu, '',
+                    f'{name} 은(는) 기본 칸이라 체크했습니다.', True, nu)
+        opts = list(opts or [])
+        if name not in [o['value'] for o in opts]:
+            opts.append({'label': name, 'value': name})
+        return (nu, nu, nu, opts, list(dict.fromkeys((custom or []) + [name])), '', '', False, nu)
+    cols = [c for c in leaders.STATUS_COLUMNS if c in (base or [])] + [o['value'] for o in opts or []
+                                                                        if o['value'] in (custom or [])]
+    if '성명' not in cols:
+        return (nu,) * 6 + ('성명 칸은 늘 보입니다 — 체크해 두세요.', True, nu)
+    leader_versions.set_columns(day if not _is_today(day) else '', cols, by=auth.current_name())
+    if _is_today(day):  # 오늘 버전도 같은 칸으로
+        leader_versions.save_if_changed(by=auth.current_name(), note='칸 바꿈')
+    return (False, nu, nu, nu, nu, nu, '', False, (r or 0) + 1)

@@ -346,6 +346,7 @@ class LeaderSnapshot(Base):
     id = Column(Integer, primary_key=True)
     valid_date = Column(String(10), nullable=False, unique=True, index=True)  # 유효일 YYYY-MM-DD
     rows = Column(Text, default='')  # JSON [{현황 칸..., 'person_id', 'role'}]
+    columns = Column(Text, default='')  # JSON [칸 이름] — 이 기준일에 보이는 칸 (비면 기본 칸). 숨긴 칸 값도 rows 에 남는다
     note = Column(String(300), default='')  # 'SAIT 불러오기' · '엑셀 업로드' · 직접 적은 메모
     saved_by = Column(String(100), default='')
     saved_at = Column(DateTime, default=_now)
