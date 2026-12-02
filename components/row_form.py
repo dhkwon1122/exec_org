@@ -43,7 +43,7 @@ def editor(p: str, fields: list[dict], add_label: str = '줄 추가', hint: str 
         html.Div([
             dbc.Button([html.I(className='bi bi-plus-lg me-1'), add_label], id=f'{p}-rf-add', color='secondary',
                        outline=True, size='sm', className='me-2'),
-            html.Span(hint or '줄 맨 앞 ✎ 를 누르면 입력 칸에서 고칠 수 있습니다 (표 칸을 바로 고쳐도 됩니다). 넣지 않을 줄은 ×.',
+            html.Span(hint or '✎ 수정 · × 제외',
                       className='small text-muted'),
         ], className='d-flex align-items-center flex-wrap mb-1'),
         dbc.Collapse(dbc.Card(dbc.CardBody([

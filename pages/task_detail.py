@@ -195,11 +195,10 @@ def layout(task_id=None, src=None, **_):
         dbc.Row([
             dbc.Col([
                 dbc.Tabs([
-                    dbc.Tab([ui.record_button(task=tid, context='task', className='mb-3'),
-                             html.Div(dbc.Button([html.I(className='bi bi-box-arrow-in-down me-1'), '기존 이력 연결'],
-                                                 id='hx-open', color='link', size='sm', className='p-0'),
-                                      className='text-end mb-1'),
-                             dbc.Checkbox(id='td-show-auto', label='자동 기록 포함', value=False, className='small mb-2'),
+                    dbc.Tab([html.Div([ui.record_button(task=tid, context='task'),
+                             dbc.Button('기존 이력 연결', id='hx-open', color='secondary', outline=True, size='sm'),
+                             dbc.Checkbox(id='td-show-auto', label='자동 기록 포함', value=False, className='small mb-0 ms-auto')],
+                             className='detail-toolbar mb-3'),
                              html.Div(id='td-history'), ui.pager('td-hist-page')], label='이력', tab_id='history'),
                     dbc.Tab([dbc.Card(dbc.CardBody(todo_ui.add_form('tt', with_task=False)), className='mb-3'),
                              html.Div(id='td-todos')], label='하위 업무', tab_id='todos', id='td-todo-tab'),
@@ -207,7 +206,7 @@ def layout(task_id=None, src=None, **_):
                     dbc.Tab([_link_form(), html.Div(id='td-links')], label='연결 업무', tab_id='links'),
                 ], id='td-tabs', active_tab='history', className='mb-3'),
             ], lg=8),
-            dbc.Col([_source_card(sources), html.Div(id='td-side')], lg=4),
+            dbc.Col([_source_card(sources), html.Div(id='td-side')], lg=4, className='context-rail'),
         ]),
     ])
 
@@ -254,19 +253,21 @@ def render(_, _t, _h, _d, tid):
             html.H4([html.Span(f"#{t['id']} ", className='text-muted'), t['title']], className='mb-0 me-auto'),
             dbc.Select(id='td-status', value=t['status'], options=_opts(store.STATUSES),
                        style={'width': '110px'}, className='me-2'),
-            dbc.Button([html.I(className='bi bi-send me-1'), '메일로 공유'], id='td-mail', color='secondary',
-                       outline=True, size='sm'),
-            dbc.Button([html.I(className='bi bi-intersect me-1'), '합치기'], id='mg-open', color='secondary',
-                       outline=True, size='sm', title='같은 일이 된 다른 업무와 하나로 합치기'),
             dbc.Button([html.I(className='bi bi-pencil me-1'), '수정'], id='ed-open', color='secondary',
                        outline=True, size='sm'),
+            dbc.DropdownMenu([
+                dbc.DropdownMenuItem('메일로 공유', id='td-mail'),
+                dbc.DropdownMenuItem(divider=True),
+                dbc.DropdownMenuItem('다른 업무와 합치기', id='mg-open'),
+            ], label='더 보기', color='light', size='sm'),
         ], className='task-heading d-flex align-items-center flex-wrap gap-2 mb-2'),
-        html.Div([ui.status_badge(t['status']), *ui.tag_badges(t['tags'])], className='mb-2'),
+        html.Div(ui.tag_badges(t['tags']), className='mb-2') if t['tags'] else None,
         ui.multiline(t['description']) if t['description'] else html.Div('설명 없음', className='text-muted small'),
         tracking_ui.card(tid) if t['status'] == store.TRACKING else None,  # 주기 자료를 받아 쌓는 업무
-        report_ui.card(t) if t['status'] != store.TRACKING else None,  # 보고가 목표인 업무 — 어디까지 보고했나
-    ]))
-    header = html.Div([header, html.Div(task_summary_ui.card(tid), className='mt-3')])  # 하위 업무·이력·자료 AI 요약
+        (report_ui.card(t) if t['report_target'] else ui.detail_section('보고 설정', report_ui.card(t)))
+        if t['status'] != store.TRACKING else None,
+    ]), className='detail-hero')
+    header = html.Div([header, ui.detail_section('업무 요약', task_summary_ui.card(tid))], className='detail-overview')  # 하위 업무·이력·자료 AI 요약
 
     def row(label, value):
         return html.Tr([html.Th(label, className='text-muted fw-normal small', style={'width': '35%'}),

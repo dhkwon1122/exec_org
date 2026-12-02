@@ -91,7 +91,7 @@ def layout(person_id=None, **_):
                 html.Div(id='pp-history'),
                 ui.pager('pp-hist-page'),
             ], lg=8),
-            dbc.Col(html.Div(id='pp-side'), lg=4),
+            dbc.Col(html.Div(id='pp-side'), lg=4, className='context-rail'),
         ]),
     ])
 
@@ -138,15 +138,12 @@ def render(_, _h, _t, pid):
             dbc.Badge('추적 중지', color='secondary', className='me-2') if not p['active'] else None,
             dbc.Badge(f"리더에서 임원으로 올림 {p['exec_manual']} · People in SAIT 반영 전", color='warning',
                       text_color='dark', className='me-2') if p['exec_manual'] and not leader else None,
-            dbc.Button('임원으로 올리기', id={'type': 'pp-role', 'to': 'exec'}, color='primary', outline=True, size='sm',
-                       className='me-2', title='이번에 임원이 된 리더 — 같은 사람이라 기록·경력·평가를 그대로 둔 채 임원 목록으로 옮깁니다. '
-                                               'People in SAIT 임원 목록에 아직 없어도 임원으로 유지합니다') if leader else None,
-            dbc.Button('리더로 되돌리기', id={'type': 'pp-role', 'to': 'leader'}, color='secondary', outline=True,
-                       size='sm', className='me-2', title='잘못 올렸을 때 — 다시 리더 목록으로')
-            if p['exec_manual'] and not leader else None,
-            dbc.Button('추적 재개' if not p['active'] else '추적 중지', id='pp-toggle-active', color='secondary',
-                       outline=True, size='sm', className='me-2',
-                       title='추적 중지하면 목록과 자동 연결에서 빠집니다 (기록은 그대로)'),
+            dbc.DropdownMenu([
+                dbc.DropdownMenuItem('임원으로 올리기', id={'type': 'pp-role', 'to': 'exec'}) if leader else None,
+                dbc.DropdownMenuItem('리더로 되돌리기', id={'type': 'pp-role', 'to': 'leader'})
+                if p['exec_manual'] and not leader else None,
+                dbc.DropdownMenuItem('추적 재개' if not p['active'] else '추적 중지', id='pp-toggle-active'),
+            ], label='관리', color='light', size='sm'),
             dbc.Button([html.I(className='bi bi-pencil me-1'), '수정'], id='pe-open', color='secondary',
                        outline=True, size='sm'),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-1'),
@@ -160,7 +157,7 @@ def render(_, _h, _t, pid):
         if p['source_id'] else None,
         html.Div('별칭: ' + ', '.join(p['aliases']), className='small text-muted') if p['aliases'] else None,
         ui.multiline(p['note']) if p['note'] else None,
-    ]))
+    ]), className='detail-hero')
 
     hist = store.search_history('', person_id=pid, limit=500)
 
@@ -169,23 +166,22 @@ def render(_, _h, _t, pid):
         if h['task_id']:
             tasks.setdefault(h['task_id'], h['task_title'])
     kw = store.keyword_stats(25, person_id=pid)
+    leadership = _leadership_card(pid)
+    career = _career_card(store.list_career(pid))
     side = [
-        dbc.Card([
-            dbc.CardHeader('자주 나온 키워드', className='small'),
-            dbc.CardBody(html.Div([
-                dcc.Link(f'#{k} {n}' if n > 1 else f'#{k}', href=ui.search_href(k),
-                         className='badge rounded-pill text-bg-light border text-decoration-none me-1 mb-1')
-                for k, n in kw]) if kw else html.Div('없음', className='small text-muted')),
-        ], className='mb-3'),
-        _absence_card(pid) if p['role'] != 'leader' else None,
-        _leadership_card(pid),
-        _career_card(store.list_career(pid)),
         dbc.Card([
             dbc.CardHeader(f'관련 업무 ({len(tasks)})', className='small'),
             dbc.ListGroup([dbc.ListGroupItem(dcc.Link(f'#{tid} {title}', href=f'/task/{tid}'), className='small')
                            for tid, title in tasks.items()], flush=True)
-            if tasks else dbc.CardBody('없음', className='small text-muted'),
-        ]),
+            if tasks else dbc.CardBody('연결된 업무가 없습니다.', className='small text-muted'),
+        ], className='mb-3'),
+        _absence_card(pid) if p['role'] != 'leader' else None,
+        ui.detail_section('리더십 진단', leadership) if leadership else None,
+        ui.detail_section('경력 이력', career) if career else None,
+        ui.detail_section('자주 나온 키워드', html.Div([
+            dcc.Link(f'#{k} {n}' if n > 1 else f'#{k}', href=ui.search_href(k),
+                     className='badge rounded-pill text-bg-light border text-decoration-none me-1 mb-1')
+            for k, n in kw]) if kw else html.Div('없음', className='small text-muted')),
     ]
     pending = sorted(h['id'] for h in hist if h['ai_status'] == 'pending')
     return header, side, pending, not pending

@@ -15,14 +15,12 @@ def layout(**_):
     return html.Div([
         dcc.Store(id='ob-sel'),
         ui.mail_tabs('/outbox'), ui.page_head('보낸 메일', '업무 공유·원장님 일정·임원 부재 현황·회신'),
-        html.Div(dcc.Link([html.I(className='bi bi-arrow-left me-1'), '받은 메일'], href='/inbox',
-                          className='small'), className='mb-2'),
         html.Div(None if mailer.is_configured() else dbc.Alert(
             '메일 API 가 설정되지 않았습니다 — .env 의 MAIL_API_URL·MAIL_TOKEN·MAIL_SYSTEM_ID·MAIL_FROM.',
             color='warning', className='small py-2')),
         dbc.Row([
-            dbc.Col(html.Div(id='ob-list'), lg=5),
-            dbc.Col(html.Div(id='ob-detail'), lg=7),
+            dbc.Col(html.Div(id='ob-list', className='inbox-list-pane'), lg=4),
+            dbc.Col(html.Div(id='ob-detail', className='mail-reader outbox-reader'), lg=8),
         ]),
     ])
 
@@ -70,7 +68,8 @@ def pick(_):
 def render_detail(sel):
     m = outbox.get_sent(sel) if sel else None
     if m is None:
-        return html.Div('왼쪽에서 메일을 고르세요.', className='small text-muted')
+        return html.Div([html.I(className='bi bi-send'), html.H5('보낸 메일을 선택하세요'),
+                         html.P('왼쪽에서 메일을 선택하면 내용과 발송 결과를 확인할 수 있습니다.')], className='reader-empty')
     rows = [('받는 사람', m['to']), ('참조', m['cc']), ('첨부', m['attachments']),
             ('보낸 사람', f"{m['sent_by']} · {m['created_at']}"), ('관련', _related_link(m))]
     return dbc.Card(dbc.CardBody([

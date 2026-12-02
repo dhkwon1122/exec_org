@@ -75,19 +75,17 @@ def layout(q: str = '', person: str = '', **_):
             ], lg=9),
             dbc.Col([
                 html.Div(id='s-graph-side'),
-                html.H6('자주 나온 키워드', className='text-muted'),
-                html.Div([
+                ui.detail_section('자주 나온 키워드', html.Div([
                     dcc.Link(f'#{k} {n}', href=ui.search_href(k),
                              className='badge rounded-pill text-bg-light border text-decoration-none me-1 mb-1')
                     for k, n in store.keyword_stats(40)
-                ] or html.Div('아직 키워드가 없습니다.', className='small text-muted')),
-                html.H6('문서 태그', className='text-muted mt-3'),
-                html.Div([
+                ] or html.Div('아직 키워드가 없습니다.', className='small text-muted'))),
+                ui.detail_section('문서 태그', html.Div([
                     dcc.Link(f'#{k} {n}', href=ui.search_href(k),
                              className='badge rounded-pill text-bg-light border text-decoration-none me-1 mb-1')
                     for k, n in doc_summary.known_tags(30)
-                ] or html.Div('아직 요약한 첨부 문서가 없습니다.', className='small text-muted')),
-            ], lg=3),
+                ] or html.Div('아직 요약한 첨부 문서가 없습니다.', className='small text-muted'))),
+            ], lg=3, className='context-rail'),
         ]),
     ])
 

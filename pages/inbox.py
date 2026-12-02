@@ -94,7 +94,7 @@ def layout(mail=None, q=None, **_):
         ], className='d-flex align-items-center flex-wrap mb-2'),
         dcc.Loading(dbc.Alert(id='ib-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
         dbc.Row([
-            dbc.Col([
+            dbc.Col(html.Div([
                 dcc.Store(id='ib-checked', data=[]),
                 html.Div([  # 여러 메일을 골라 한 번에 무시·분류
                     dbc.Checkbox(id='ib-chk-all', value=False, label='모두 선택', className='small me-2 mb-0'),
@@ -113,8 +113,8 @@ def layout(mail=None, q=None, **_):
                 dcc.Loading(html.Div(id='ib-list'), type='dot', delay_show=400),
                 dbc.Button(id='ib-more', size='sm', color='secondary', outline=True, className='w-100 mt-1',
                            style={'display': 'none'}),
-            ], lg=5),
-            dbc.Col(html.Div([
+            ], className='inbox-list-pane'), lg=4),
+            dbc.Col(_reader_layout([
                 html.Div(id='ib-head'),
                 html.Div(id='ib-thread'),
                 html.Div(id='ib-ai-box', style={'display': 'none'}, children=[
@@ -308,10 +308,119 @@ def layout(mail=None, q=None, **_):
                               html.Iframe(id='ib-body-html', sandbox='', className='w-100 border rounded bg-white',
                                           style={'height': '60vh'})],
                              id='ib-html-box', style={'display': 'none'}),
-            ]), lg=7),
-        ]),
+            ]), lg=8),
+        ], className='inbox-workspace g-3'),
 
     ])
+
+
+def _reader_layout(children):
+    """기존 입력·콜백을 유지하며 읽기, 추천 등록, 연결 관리의 작업 영역을 나눈다."""
+    nodes = {node.id: node for node in children}
+    body = nodes['ib-body-box']
+    body.open = True
+    body.className = 'mail-source'
+    body.children[0].className = 'mail-source-title'
+    body.children[1].className = 'mail-message-text'
+    body.children[1].style = {'whiteSpace': 'pre-wrap'}
+    nodes['ib-html-box'].className = 'detail-section mail-html-source'
+    nodes['ib-html-box'].children[0].className = 'detail-section-title'
+
+    links = nodes['ib-link-box']
+    groups = [[]]
+    for node in links.children[0].children.children:
+        if isinstance(node, html.Hr):
+            groups.append([])
+        else:
+            groups[-1].append(node)
+    links.children = [ui.detail_section(group[0], group[1:], open=index == 0)
+                      for index, group in enumerate(groups)]
+
+    for key in ('ib-task-box', 'ib-abs-box', 'ib-person-box'):
+        box = nodes[key]
+        footer = box.children[-1]
+        action, help_text = footer.children
+        footer.children = [action, html.Details([html.Summary('등록 안내'), help_text], className='inline-help')]
+        footer.className = 'd-flex align-items-center flex-wrap gap-3 mt-3'
+
+    analysis = nodes['ib-ai-box']
+    controls = analysis.children[0].children.children
+    analysis.children = ui.detail_section('분석 설정 · 다시 분석', [
+        html.P('추출할 항목을 고르고 분석하세요. 수정할 점이 있으면 함께 적어 다시 분석할 수 있습니다.',
+               className='small text-muted'), *controls[2:]])
+
+    actions = nodes['ib-actions']
+    complete, ignore, reopen, reply, rule = actions.children
+    complete.children = [html.I(className='bi bi-check2-all me-1'), '메일 처리 완료']
+    complete.className = ''
+    reply.className = ''
+    actions.className = 'mail-actionbar'
+    actions.children = [
+        html.Div([reply, dbc.DropdownMenu([
+            dbc.DropdownMenuItem('무시', id=ignore.id),
+            dbc.DropdownMenuItem('다시 확인 필요로', id=reopen.id),
+            dbc.DropdownMenuItem(divider=True),
+            dbc.DropdownMenuItem('보낸 사람 규칙 만들기', id=rule.id, href='/settings?tab=mail'),
+        ], label='더 보기', color='light', size='sm')], className='d-flex align-items-center gap-2'),
+        complete,
+    ]
+    return html.Div([
+        html.Div([html.I(className='bi bi-envelope-open'), html.H5('메일을 선택하세요'),
+                  html.P('왼쪽 목록에서 메일을 선택하면 내용과 처리할 항목을 확인할 수 있습니다.')],
+                 id='ib-empty-state', className='reader-empty'),
+        html.Div([
+            html.Div(nodes['ib-head'], className='mail-reader-heading'), actions,
+            dbc.Tabs([dbc.Tab(label='메일 내용', tab_id='content', id='ib-tab-content'),
+                      dbc.Tab(label='추천·등록', tab_id='results', id='ib-tab-results'),
+                      dbc.Tab(label='연결·관리', tab_id='links', id='ib-tab-links')], id='ib-detail-tabs', active_tab='content',
+                     className='mail-detail-tabs'),
+            html.Div([
+                nodes['ib-body-box'], nodes['ib-html-box'],
+                ui.detail_section('첨부 자료', nodes['ib-attach'], open=True, id='ib-attachment-section'),
+                ui.detail_section('이전 대화', nodes['ib-thread'], id='ib-thread-section'),
+            ], id='ib-view-content', className='mail-view'),
+            html.Div([
+                html.P('추천 항목을 확인하고 필요한 것만 등록하세요. 메일 처리 완료는 상단에서 별도로 할 수 있습니다.',
+                       className='small text-muted mb-3'),
+                nodes['ib-pending'],
+                *[nodes[key] for key in ('ib-task-box', 'ib-sched-box', 'ib-abs-box', 'ib-person-box')],
+                analysis,
+            ], id='ib-view-results', className='mail-view mail-results', style={'display': 'none'}),
+            html.Div([html.Div(id='ib-series-context', className='small mb-3'), links],
+                     id='ib-view-links', className='mail-view', style={'display': 'none'}),
+        ], id='ib-reader-shell', style={'display': 'none'}),
+    ], className='mail-reader')
+
+
+@callback(Output('ib-series-context', 'children'), Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
+def series_context(sel, _):
+    mail = mailbox.get_mail(sel) if sel else None
+    return _series_line(mail) if mail else None
+
+
+@callback(Output('ib-reader-shell', 'style'), Output('ib-empty-state', 'style'), Input('ib-sel', 'data'))
+def reader_visibility(sel):
+    exists = bool(sel and mailbox.get_mail(sel))
+    return ({}, {'display': 'none'}) if exists else ({'display': 'none'}, {})
+
+
+@callback(Output('ib-detail-tabs', 'active_tab'), Input('ib-sel', 'data'),
+          Input('ib-start-new', 'n_clicks'), prevent_initial_call=True)
+def reader_destination(_sel, _new):
+    return 'results' if ctx.triggered_id == 'ib-start-new' and _new else 'content'
+
+
+clientside_callback('''function(tab) {
+    const hide = {display:'none'};
+    return ['content', 'results', 'links'].map(name => name === tab ? {} : hide);
+}''', Output('ib-view-content', 'style'), Output('ib-view-results', 'style'), Output('ib-view-links', 'style'),
+    Input('ib-detail-tabs', 'active_tab'))
+
+
+@callback(Output('ib-attachment-section', 'style'), Output('ib-thread-section', 'style'),
+          Input('ib-attach', 'children'), Input('ib-thread', 'children'))
+def supplementary_visibility(attachments, thread):
+    return ({} if attachments else {'display': 'none'}, {} if thread else {'display': 'none'})
 
 
 # ── 목록 ──────────────────────────────────────────────────────────────
@@ -529,16 +638,15 @@ def render_detail(sel, _, _new=None):
                 hide, hide, hide, hide, '', hide, None, None, show, hide)
     open_ = m['status'] in ('review', 'failed')
     kind = KIND.get(m['kind'])
-    links = [dcc.Link(f'#{tid}', href=f'/task/{tid}', className='me-2') for tid in m['task_ids']]
-    head = dbc.Card(dbc.CardBody([
-        html.H5(m['subject'], className='mb-1'),
-        html.Div(f"{m['sender']} · {m['mail_date']} · 받은 시각 {m['received_at']}", className='small text-muted mb-2'),
+    head = html.Div([
+        html.H4(m['subject'], className='mail-subject'),
+        html.Div([html.Span(m['sender'], className='mail-sender'),
+                  html.Span(m['mail_date'], className='mail-date', title='받은 시각 '+str(m['received_at']))],
+                 className='mail-envelope-meta'),
         html.Div([dbc.Badge(mailbox.STATUS.get(m['status'], m['status']), color=STATUS_COLOR.get(m['status'], 'light'),
                             className='me-1'),
                   dbc.Badge(kind[0], color=kind[1], className='me-2') if kind else None,
-                  html.Span(m['reason'], className='small')]),
-        html.Div(['연결된 업무: ', *links], className='small mt-1') if links else None,
-        _series_line(m),
+                  html.Span(m['reason'], title=m['reason'], className='mail-reason')], className='mail-badges'),
         html.Div([
             html.Span([html.I(className='bi bi-tags me-1'), '분류'], className='small text-muted me-2'),
             dbc.Select(id={'type': 'ib-cat-sel', 'id': m['id']}, size='sm', style={'width': '160px'},
@@ -547,12 +655,11 @@ def render_detail(sel, _, _new=None):
                                                                     for c in mail_categories.list_categories()]),
             html.Span(mail_categories.SOURCES.get(m['category_source'], ''), className='small text-muted ms-2'),
         ], className='d-flex align-items-center mt-2'),
-        html.Div('이 메일로 이미 등록한 업무는 그대로 두고 새 제목의 업무만 추가합니다. 기존 업무 수정은 업무 화면에서 합니다.',
-                 className='small text-muted mt-1') if links and open_ else None,
+
         html.Div(f"처리: {m['handled_by']} {m['handled_at']}", className='small text-muted mt-1')
         if m['handled_at'] else None,
         dbc.Alert(m['error'], color='danger', className='small py-1 mt-2 mb-0') if m['error'] else None,
-    ]))
+    ], className='mail-message-head')
     manual = ctx.triggered_id == 'ib-start-new' if _new else False
     wants_task = manual or m['kind'] in ('task', 'both') or not m['kind'] or m['suggestion'].get('requested_tasks')
     tasks = m['suggestion'].get('tasks') or []

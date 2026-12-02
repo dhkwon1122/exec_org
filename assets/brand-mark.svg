@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <title>업무 기록</title>
+  <rect width="40" height="40" rx="11" fill="#284F99"/>
+  <path d="M13 9h13a2 2 0 0 1 2 2v19H13a3 3 0 0 1-3-3V12a3 3 0 0 1 3-3Z" stroke="white" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M14 10v19M18 15h6M18 20h6M18 25h4" stroke="white" stroke-width="2" stroke-linecap="round"/>
+  <path d="M10 27a3 3 0 0 1 3-3h1" stroke="#84D6E2" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

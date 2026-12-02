@@ -474,3 +474,65 @@ body {
   font-size: .83rem; max-width: 100%; overflow-wrap: anywhere; }
 #rc-modal .modal-footer, #tc-modal .modal-footer { background: var(--app-surface); gap: 8px; flex-shrink: 0; }
 #rc-modal .record-content { min-height: 220px; resize: vertical; }
+
+/* PC 상세 화면 — 주요 작업과 보조 정보를 같은 위계로 정돈한다. */
+:root { --app-shadow: 0 1px 2px rgba(16, 24, 40, .025); }
+.app-brand-mark { width: 32px; height: 32px; background: transparent; box-shadow: none; flex-shrink: 0; }
+.app-brand-mark img { display: block; border-radius: 9px; }
+.page-head { flex-wrap: wrap; gap: 5px 12px; }
+.page-head .page-sub { flex-basis: 100%; max-width: 90ch; line-height: 1.6; }
+.section-tabs .nav-link { border-radius: 0; border-bottom: 2px solid transparent; padding: 8px 12px; }
+.section-tabs .nav-link.active { color: var(--app-accent); background: transparent; border-bottom-color: var(--app-accent); }
+.section-tabs { gap: 12px; padding-bottom: 0; }
+.detail-section { background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 10px; margin-bottom: 12px; }
+.detail-section-title { list-style: none; padding: 13px 16px; cursor: pointer; display: flex;
+  align-items: center; justify-content: space-between; gap: 12px; font-size: .87rem; font-weight: 600; color: #465064; }
+.detail-section-title::-webkit-details-marker { display: none; }
+.detail-section-title::after { content: '⌄'; color: var(--app-muted); font-size: 1rem; flex-shrink: 0; }
+.detail-section[open] > .detail-section-title::after { transform: rotate(180deg); }
+.detail-section[open] > .detail-section-title { border-bottom: 1px solid var(--app-border); }
+.detail-section-body { padding: 16px; }
+.detail-section-body > .card, .detail-section-body > div > .card { border: 0; box-shadow: none; }
+.detail-section-body > .card > .card-body { padding: 0; }
+.detail-overview { display: grid; gap: 12px; }
+.detail-overview > .detail-section { margin-bottom: 0; }
+.detail-hero > .card-body { padding: 22px 24px; }
+.detail-hero .detail-section { margin-top: 16px; margin-bottom: 0; }
+.detail-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px 0 4px; }
+.context-rail { font-size: .94rem; }
+.context-rail .card { box-shadow: none; }
+.context-rail .card-header { color: #465064; }
+.context-rail .detail-section-body { font-size: .9rem; }
+
+/* 받은·보낸 메일: 목록과 상세가 각각 스크롤되어 읽던 위치와 주요 동작을 유지한다. */
+.inbox-list-pane, .mail-reader { height: calc(100vh - 272px); min-height: 420px; overflow-y: auto; scrollbar-gutter: stable; }
+.inbox-list-pane { padding-right: 4px; }
+.mail-reader { background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 12px; }
+.mail-reader-heading { padding: 22px 24px 16px; }
+.mail-subject { font-size: 1.26rem; line-height: 1.45; margin: 0 0 12px; overflow-wrap: anywhere; }
+.mail-envelope-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; margin-bottom: 12px; }
+.mail-sender { font-size: .88rem; color: #465064; overflow-wrap: anywhere; }
+.mail-date { font-size: .82rem; color: var(--app-muted); }
+.mail-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.mail-reason { font-size: .8rem; color: var(--app-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50ch; }
+.mail-actionbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px;
+  position: sticky; top: 0; z-index: 4; background: var(--app-surface); border-top: 1px solid var(--app-border); border-bottom: 1px solid var(--app-border); }
+.mail-detail-tabs { padding: 0 16px; background: #fafbfd; }
+.mail-detail-tabs .nav-link { padding: 13px 16px; font-size: .88rem; }
+.mail-view { padding: 20px 24px 24px; }
+.mail-source { margin-bottom: 20px; }
+.mail-source-title { cursor: pointer; color: var(--app-muted); font-size: .8rem; margin-bottom: 12px; }
+.mail-message-text { font-family: inherit; font-size: .91rem; line-height: 1.8; color: #303746; margin: 0; overflow-wrap: anywhere; }
+.mail-results > div[id$='-box']:not(#ib-ai-box) { border: 1px solid var(--app-border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+.mail-results > div[id$='-box'] > h6:first-child, .mail-results > div[id$='-box'] > div:first-child > h6 { margin-top: 0 !important; }
+.mail-results .dash-table-container { margin: 12px 0; }
+.mail-view .detail-section .detail-section { margin-bottom: 0; }
+.reader-empty { min-height: 380px; display: flex; flex-direction: column; justify-content: center; align-items: center;
+  padding: 32px; text-align: center; color: var(--app-muted); }
+.reader-empty > i { font-size: 2rem; color: #acb7c9; margin-bottom: 16px; }
+.reader-empty h5 { font-size: 1rem; color: #465064; }
+.reader-empty p { font-size: .86rem; line-height: 1.7; max-width: 30ch; margin: 0; }
+.outbox-reader > .card { border: 0; box-shadow: none; }
+.inline-help { color: var(--app-muted); font-size: .8rem; }
+.inline-help > summary { cursor: pointer; }
+.inline-help[open] { flex-basis: 100%; padding-top: 6px; line-height: 1.65; }

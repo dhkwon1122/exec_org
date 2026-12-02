@@ -33,7 +33,7 @@ def find_tabs(active: str):
     """'검색·자료' 화면 위의 탭 — active 는 지금 화면 주소."""
     return dbc.Nav([dbc.NavItem(dbc.NavLink([html.I(className=f'bi {icon} me-1'), label], href=href,
                                             active=href == active))
-                    for label, href, icon in FIND_TABS], pills=True, className='find-tabs mb-3')
+                    for label, href, icon in FIND_TABS], pills=True, className='find-tabs section-tabs mb-3')
 
 
 def section_tabs(items, active):
@@ -64,6 +64,14 @@ def record_button(task=0, person=0, ref=0, other=0, context='global', label='기
     return dbc.Button([html.I(className='bi bi-plus-lg me-1'), label],
         id={'type':'record-compose','task':task,'person':person,'ref':ref,'other':other,'context':context},
         color='primary', **kwargs)
+
+
+def detail_section(title, children, *, open=False, **kwargs):
+    """보조 정보·관리 기능을 같은 모양의 접이식 영역으로 제공한다."""
+    return html.Details([
+        html.Summary(title, className='detail-section-title'),
+        html.Div(children, className='detail-section-body'),
+    ], open=open, className='detail-section', **kwargs)
 
 
 def score_badge(score: float):
