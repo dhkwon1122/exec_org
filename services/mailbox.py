@@ -942,17 +942,30 @@ def _mark(mail_id: int, key: str, n: int, by: str, **extra) -> None:
 
 # 추천 표를 사람이 고친 내용 — 반영하거나 표를 고칠 때 저장해, 화면을 다시 그려도 AI 추천으로 돌아가지 않게 한다.
 # suggestion['ai_original'][key] 에 AI 원본을 한 번만 남겨 'AI 추천으로 되돌리기'를 할 수 있다.
-EDIT_FIELDS = {'tasks': ('title', 'due', 'assignee'),
-               'absences': ('person', 'kind', 'start_date', 'end_date', 'time_range', 'place', 'content', 'note'),
+# task_id·absence_id: 그 줄로 등록한 업무·부재 — 등록한 뒤 줄을 고쳐 다시 반영하면 새로 만들지 않고 그것을 고친다
+EDIT_FIELDS = {'tasks': ('title', 'due', 'assignee', 'task_id'),
+               'absences': ('person', 'kind', 'start_date', 'end_date', 'time_range', 'place', 'content', 'note',
+                            'absence_id'),
                'person_updates': ('person', 'field', 'value', 'reason')}
 EDIT_LABELS = {'tasks': '업무 후보', 'absences': '임원 부재', 'person_updates': '임원 정보 변경'}
 _KEEP = object()
 
 
+_LINK_FIELDS = ('task_id', 'absence_id')
+
+
 def _clean_rows(key: str, rows: list[dict] | None) -> list[dict]:
     fields = EDIT_FIELDS[key]
     out = [{f: str(r.get(f) or '').strip() for f in fields} for r in rows or [] if isinstance(r, dict)]
-    return [r for r in out if any(r.values())]
+    return [r for r in out if any(v for f, v in r.items() if f not in _LINK_FIELDS)]
+
+
+def _store_rows(mail_id: int, key: str, rows: list[dict]) -> None:
+    """반영한 뒤 표 줄에 등록한 업무·부재 id 를 적어 둔다 ('직접 고침' 표시는 건드리지 않는다)."""
+    m = get_mail(mail_id)
+    sug = dict(m['suggestion'])
+    sug[key] = _clean_rows(key, rows)
+    _update(mail_id, suggestion=sug)
 
 
 def _forget_edit(sug: dict, key: str) -> None:
@@ -1011,18 +1024,68 @@ def edit_note(m: dict, key: str) -> str:
 
 
 def add_tasks(mail_id: int, items: list[dict], parent_id: int | None, by: str) -> list[int]:
-    """업무 후보 표 → 업무로 등록 (메일 상태는 그대로 — 다 처리했으면 '처리 완료')."""
+    """업무 후보 표 → 새로 만든 업무 id (등록한 업무를 고친 줄은 그 업무를 고친다 — register_tasks)."""
+    return register_tasks(mail_id, items, parent_id, by)['created']
+
+
+def _names(v) -> list[str]:
+    return [x.strip() for x in str(v or '').split(',') if x.strip()]
+
+
+def register_tasks(mail_id: int, items: list[dict], parent_id: int | None, by: str) -> dict:
+    """업무 후보 표 → 업무로 등록 (메일 상태는 그대로 — 다 처리했으면 '처리 완료').
+    이 메일로 이미 만든 업무의 줄(task_id, 또는 같은 제목)은 새로 만들지 않고 제목·기한·담당을 표대로 고친다.
+    → {'created': [새 업무 id], 'updated': [고친 업무 id]}"""
     m = get_mail(mail_id)
     if m is None:
         raise ValueError('메일을 찾을 수 없습니다.')
-    if not any(str(it.get('title') or '').strip() for it in items or []):
+    items = [dict(it) for it in items or [] if isinstance(it, dict)]
+    if not any(str(it.get('title') or '').strip() for it in items):
         raise ValueError('등록할 업무가 없습니다 — 표에 업무 이름을 적으세요.')
     save_edits(mail_id, 'tasks', items, parent_id)  # 등록한 표 그대로 남겨 다시 열어도 고친 내용이 보이게
-    ids = create_tasks(m, items or [], parent_id, by)  # 같은 메일에서 이미 만든 제목은 건너뛴다
-    if not ids:
-        raise ValueError('표의 업무는 이 메일로 이미 등록했습니다.')
-    _mark(mail_id, 'tasks', len(ids), by)
-    return ids
+    with db.SessionLocal() as s:
+        mine_ids = list(s.scalars(select(Task.id).where(or_(Task.source_mail_id == mail_id,
+                                                              Task.id.in_(m['task_ids'] or [0])))))
+    mine = {t['id']: t for t in (store.get_task(i) for i in mine_ids) if t}
+    by_key = {_task_key(t['title']): tid for tid, t in mine.items()}
+    updated, fresh, claimed = [], [], set()
+    for it in items:
+        title = str(it.get('title') or '').strip()
+        if not title:
+            continue
+        raw = str(it.get('task_id') or '').strip()
+        tid = int(raw) if raw.isdigit() and int(raw) in mine else by_key.get(_task_key(title))
+        if tid is None or tid in claimed:
+            fresh.append(it)
+            continue
+        claimed.add(tid)
+        it['task_id'] = str(tid)
+        t, changes = mine[tid], {}
+        due = store._check_date(str(it.get('due') or '')[:10])
+        if title != t['title']:
+            changes['title'] = title
+        if due != (t['due_date'] or ''):
+            changes['due_date'] = due
+        if _names(it.get('assignee')) != [a['name'] for a in t['assignees']]:
+            changes['owner'] = ', '.join(_names(it.get('assignee')))
+        if changes:
+            store.update_task(tid, by, **changes)
+            updated.append(tid)
+    created = create_tasks(m, fresh, parent_id, by) if fresh else []
+    made = {}
+    for tid in created:
+        t = store.get_task(tid)
+        made.setdefault(_task_key(t['title']), tid)
+    for it in fresh:
+        tid = made.get(_task_key(str(it.get('title') or '').strip()))
+        if tid:
+            it['task_id'] = str(tid)
+    if not created and not updated:
+        raise ValueError('표의 업무는 이 메일로 이미 등록했고 바뀐 내용이 없습니다.')
+    if created:
+        _mark(mail_id, 'tasks', len(created), by)
+    _store_rows(mail_id, 'tasks', items)
+    return {'created': created, 'updated': updated}
 
 
 def set_schedule_owner(mail_id: int, owner: str) -> bool:
@@ -1212,14 +1275,47 @@ def extract_absences(mail_id: int) -> list[dict]:
 
 
 def apply_absences(mail_id: int, rows: list[dict], by: str) -> dict:
-    """부재 표 → 부재 일정에 등록 (메일 상태는 그대로 — 다 처리했으면 '처리 완료')."""
+    """부재 표 → 부재 일정에 등록 (메일 상태는 그대로 — 다 처리했으면 '처리 완료').
+    이 메일로 이미 등록한 부재의 줄(absence_id, 또는 같은 임원·겹치는 기간)은 새로 만들지 않고 표대로 고친다.
+    → {'added', 'updated', 'same', 'unknown'}"""
     m = get_mail(mail_id)
     if m is None:
         raise ValueError('메일을 찾을 수 없습니다.')
+    rows = [dict(r) for r in rows or [] if isinstance(r, dict)]
     save_edits(mail_id, 'absences', rows)
-    r = absences.apply_rows(rows or [], by, mail_id)
-    _mark(mail_id, 'absence', r['added'], by)
-    return r
+    mine = {a['id']: a for a in absences.for_mail(mail_id)}
+    updated = same = unknown = 0
+    fresh, claimed = [], set()
+    for i, r in enumerate(rows):
+        c = absences._clean_row(r, date.today())
+        if not c:
+            continue
+        pid, _ = absences.match_person(c['person'])
+        raw = str(r.get('absence_id') or '').strip()
+        aid = int(raw) if raw.isdigit() and int(raw) in mine else None
+        if aid is None and pid is not None:  # 자동 등록 등으로 id 가 없으면 같은 임원·겹치는 기간
+            aid = next((a['id'] for a in mine.values() if a['id'] not in claimed and a['person_id'] == pid
+                        and a['start_date'] <= c['end_date'] and a['end_date'] >= c['start_date']), None)
+        if aid is None or aid in claimed:
+            fresh.append(i)
+            continue
+        if pid is None:
+            unknown += 1
+            continue
+        claimed.add(aid)
+        r['absence_id'] = str(aid)
+        if absences.differs(mine[aid], {**c, 'time_range': absences.norm_time_range(c['time_range']), 'person_id': pid}):
+            absences.save(c, person_ids=[pid], aid=aid)
+            updated += 1
+        else:
+            same += 1
+    res = absences.apply_rows([rows[i] for i in fresh], by, mail_id, with_ids=True)
+    for i, aid in zip(fresh, res['ids']):
+        if aid:
+            rows[i]['absence_id'] = str(aid)
+    _mark(mail_id, 'absence', res['added'], by)
+    _store_rows(mail_id, 'absences', rows)
+    return {'added': res['added'], 'updated': updated, 'same': res['same'] + same, 'unknown': res['unknown'] + unknown}
 
 
 def ignore(mail_id: int, by: str) -> int:

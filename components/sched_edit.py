@@ -5,7 +5,7 @@
   고친 표를 가져온 메일(ScheduleImport)에 저장한다 — 반영 전에 다른 메일을 봤다 와도 고친 내용이 남는다.
 """
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, callback, ctx, dcc, html, no_update
+from dash import Input, Output, Patch, State, callback, ctx, dcc, html, no_update
 
 from services import schedules
 
@@ -152,10 +152,16 @@ def register(p: str, import_of):
     @callback(Output(p, 'data', allow_duplicate=True), Input(p, 'data_timestamp'), State(p, 'data'), import_state,
               prevent_initial_call=True)
     def edited(_ts, rows, imp_v):
-        """표 칸을 바로 고치거나 줄을 지웠을 때 — 다시 대조하고 저장."""
+        """표 칸을 바로 고치거나 줄을 지웠을 때 — 다시 대조하고 저장. 표에는 상태 칸만 돌려준다: 표 전체를 다시
+        넣으면 그 사이 고친 다른 칸이 저장 전 값으로 되돌아가기 때문 (여러 칸을 빠르게 고칠 때)."""
         imp = _imp(imp_v)
         if imp is None:
             return no_update
         for r in rows or []:
             r['match_id'] = None
-        return _finish(rows or [], imp)
+        done = _finish(rows or [], imp)
+        patch = Patch()
+        for i, r in enumerate(done):
+            for f in ('state', 'state_label', 'changed', 'match_id', 'note', 'edit'):
+                patch[i][f] = r.get(f)
+        return patch

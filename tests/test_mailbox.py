@@ -430,7 +430,7 @@ def test_absence_rule_auto_and_review():
         ('이영희', '휴가', '2026-10-27', '2026-10-27', '오후')]
     assert got[0]['source_mail_id'] == m['id']
     # 같은 메일을 다시 반영해도 두 번 들어가지 않음
-    assert mailbox.apply_absences(m['id'], rows, '나') == {'added': 0, 'same': 2, 'unknown': 1}
+    assert mailbox.apply_absences(m['id'], rows, '나') == {'added': 0, 'updated': 0, 'same': 2, 'unknown': 1}
     assert absences.overlaps(kim['id'], '2026-10-26', '2026-10-26')[0]['kind'] == '해외출장'
 
 
@@ -709,6 +709,7 @@ def test_edited_suggestion_tables_survive_redraw_and_can_be_restored():
     edited = [{'title': '직접 고친 보고서 준비', 'due': '2026-11-20', 'assignee': '김담당'}]
     ids = mailbox.add_tasks(m['id'], edited, parent['id'], '담당자')
     sug = mailbox.get_mail(m['id'])['suggestion']
+    edited = [{**edited[0], 'task_id': str(ids[0])}]  # 등록한 업무 id 가 줄에 남는다
     assert sug['tasks'] == edited and sug['parent_choice'] == parent['id']  # 반영한 표 그대로 남는다
     assert sug['ai_original']['tasks'] == ai_tasks and store.get_task(ids[0])['title'] == '직접 고친 보고서 준비'
     assert '직접 고친' in mailbox.edit_note(mailbox.get_mail(m['id']), 'tasks')
@@ -940,3 +941,62 @@ def test_html_view_drops_outside_images():
     mailbox.fetch_new(connect=lambda cfg: pop, process_now=False)
     doc, _ = inbox.show_html(mailbox.list_mails()[0]['id'], 0)
     assert 'track.example' not in doc and 'cid:1' in doc
+
+
+
+def test_editing_registered_rows_updates_them_instead_of_adding():
+    m = _review_mail()
+    rows = [{'title': '보고서 준비', 'due': '2026-11-20', 'assignee': '김담당'}, {'title': '자료 회신', 'due': '', 'assignee': ''}]
+    r = mailbox.register_tasks(m['id'], rows, None, '나')
+    assert len(r['created']) == 2 and r['updated'] == []
+    rows = mailbox.get_mail(m['id'])['suggestion']['tasks']
+    assert [x['task_id'] for x in rows] == [str(i) for i in r['created']]
+    # 등록한 줄의 제목·기한·담당을 고쳐 다시 등록 → 그 업무를 고친다 (새로 만들지 않음)
+    rows[0] = {**rows[0], 'title': '보고서 최종본 준비', 'due': '2026-11-25', 'assignee': '이담당, 박담당'}
+    r2 = mailbox.register_tasks(m['id'], rows, None, '나')
+    assert r2 == {'created': [], 'updated': [r['created'][0]]}
+    t = store.get_task(r['created'][0])
+    assert (t['title'], t['due_date'], [a['name'] for a in t['assignees']]) == \
+        ('보고서 최종본 준비', '2026-11-25', ['이담당', '박담당'])
+    with pytest.raises(ValueError, match='바뀐 내용이 없습니다'):
+        mailbox.register_tasks(m['id'], mailbox.get_mail(m['id'])['suggestion']['tasks'], None, '나')
+    with pytest.raises(ValueError, match='날짜 형식'):
+        mailbox.register_tasks(m['id'], [{**rows[0], 'due': '11월 말'}], None, '나')
+
+
+def test_editing_registered_absence_updates_it():
+    from services import absences
+    m = _review_mail()
+    kim = store.create_person('김임원', position='상무')
+    lee = store.create_person('이임원', position='전무')
+    row = {'person': '김임원', 'kind': '교육', 'start_date': '2026-11-20', 'end_date': '2026-11-20'}
+    assert mailbox.apply_absences(m['id'], [row], '나')['added'] == 1
+    saved = mailbox.get_mail(m['id'])['suggestion']['absences'][0]
+    aid = int(saved['absence_id'])
+    # 종류·기간·임원을 고쳐 다시 등록 → 그 부재를 고친다
+    fixed = {**saved, 'person': '이임원', 'kind': '휴가', 'end_date': '2026-11-21'}
+    assert mailbox.apply_absences(m['id'], [fixed], '나') == {'added': 0, 'updated': 1, 'same': 0, 'unknown': 0}
+    got = absences.list_range('2026-11-01', '2026-11-30')
+    assert [(a['id'], a['person_id'], a['kind'], a['end_date']) for a in got] == [(aid, lee['id'], '휴가', '2026-11-21')]
+    assert mailbox.apply_absences(m['id'], [fixed], '나') == {'added': 0, 'updated': 0, 'same': 1, 'unknown': 0}
+    # 자동 등록처럼 id 가 없는 줄도 같은 임원·겹치는 기간이면 그 부재를 고친다
+    assert mailbox.apply_absences(m['id'], [{'person': '이임원', 'kind': '출장', 'start_date': '2026-11-21'}],
+                                  '나')['updated'] == 1
+    assert [a['kind'] for a in absences.list_range('2026-11-01', '2026-11-30')] == ['출장']
+    assert kim['id'] != lee['id']
+
+
+def test_table_rows_show_registered_and_edited_state():
+    import app  # noqa: F401 — 페이지 등록
+    from components import absence_ui
+    from pages import inbox
+    m = _review_mail()
+    store.create_person('김임원', position='상무')
+    mailbox.apply_absences(m['id'], [{'person': '김임원', 'kind': '교육', 'start_date': '2026-11-20'}], '나')
+    row = mailbox.get_mail(m['id'])['suggestion']['absences'][0]
+    assert [(r['state'], r['edit']) for r in absence_ui.table_rows([row])] == [('linked', '✎')]
+    assert absence_ui.table_rows([{**row, 'kind': '휴가'}])[0]['state_label'].startswith('고침')
+    assert [r['reg'] for r in inbox._task_rows([{'title': 'a', 'task_id': '7'}, {'title': 'b'}])] == ['#7 등록됨', '']
+    patch = inbox._status_patch([{'state': 'new', 'state_label': '신규'}], ('state', 'state_label'))
+    ops = patch.to_plotly_json()['operations']
+    assert {(tuple(o['location']), o['params']['value']) for o in ops} == {((0, 'state'), 'new'), ((0, 'state_label'), '신규')}

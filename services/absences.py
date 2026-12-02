@@ -69,6 +69,10 @@ def save(data: dict, person_ids: list[int] | None = None, aid: int | None = None
                 raise ValueError('부재 일정을 찾을 수 없습니다.')
             for k, v in vals.items():
                 setattr(a, k, v)
+            if person_ids:  # 고칠 때 임원을 바꾼 경우
+                if s.get(Person, int(person_ids[0])) is None:
+                    raise ValueError('임원을 찾을 수 없습니다.')
+                a.person_id = int(person_ids[0])
             rows = [a]
         else:
             ids = list(dict.fromkeys(int(p) for p in (person_ids or [])))
@@ -80,6 +84,13 @@ def save(data: dict, person_ids: list[int] | None = None, aid: int | None = None
             s.add_all(rows)
         s.flush()
         return [_dict(a, s.get(Person, a.person_id)) for a in rows]
+
+
+def for_mail(mail_id: int) -> list[dict]:
+    """이 메일로 등록한 부재."""
+    with db.SessionLocal() as s:
+        return [_dict(a, s.get(Person, a.person_id)) for a in s.scalars(
+            select(Absence).where(Absence.source_mail_id == mail_id).order_by(Absence.id))]
 
 
 def get(aid: int) -> dict | None:
@@ -335,25 +346,38 @@ def preview(rows: list[dict], *, session=None) -> list[dict]:
     return out
 
 
-def apply_rows(rows: list[dict], by: str = '', source_mail_id: int | None = None, *, session=None) -> dict:
-    """미리보기 줄을 등록 — 이미 같은 부재가 있으면 건너뛰고, 임원을 못 찾은 줄도 건너뛴다."""
+def apply_rows(rows: list[dict], by: str = '', source_mail_id: int | None = None, *, session=None,
+               with_ids: bool = False) -> dict:
+    """미리보기 줄을 등록 — 이미 같은 부재가 있으면 건너뛰고, 임원을 못 찾은 줄도 건너뛴다.
+    with_ids: 결과에 'ids' (줄마다 새로 만든 부재 id, 안 만든 줄은 None) 도 넣는다."""
     added = same = unknown = 0
+    ids: list[int | None] = [None] * len(rows or [])
     with db.transaction(session) as s:
-        cleaned = [x for x in (_clean_row(x, date.today()) for x in rows) if x]
+        pairs = [(i, x) for i, x in enumerate(_clean_row(x, date.today()) for x in rows or []) if x]
+        cleaned = [x for _, x in pairs]
         pids = {pid for r in cleaned if (pid := match_person(r.get('person', ''), session=s)[0]) is not None}
         # 같은 임원을 여러 워커가 반영해도 검사·저장을 직렬화한다. SQLite 에서도 쓰기 잠금을 얻고,
         # updated_at 은 그대로 두어 임원 정보 자체가 수정된 것으로 남지 않게 한다.
         for pid in sorted(pids):
             s.execute(update(Person).where(Person.id == pid).values(updated_at=Person.updated_at)
                       .execution_options(synchronize_session=False))
-        for r in preview(cleaned, session=s):
+        for (i, _), r in zip(pairs, preview(cleaned, session=s)):
             if r['state'] == 'unknown':
                 unknown += 1
                 continue
             if r['state'] == 'same':
                 same += 1
                 continue
-            save(r, person_ids=[r['person_id']], by=by, source_mail_id=source_mail_id, session=s)
+            ids[i] = save(r, person_ids=[r['person_id']], by=by, source_mail_id=source_mail_id, session=s)[0]['id']
             added += 1
-    return {'added': added, 'same': same, 'unknown': unknown}
+    out = {'added': added, 'same': same, 'unknown': unknown}
+    return {**out, 'ids': ids} if with_ids else out
+
+
+_COMPARE = ('kind', 'start_date', 'end_date', 'time_range', 'place', 'content', 'note')
+
+
+def differs(a: dict, row: dict) -> bool:
+    """등록된 부재(a)와 표 줄(row, 정리된 것)이 다른지 — 임원·칸 값."""
+    return a['person_id'] != row.get('person_id') or any((a.get(k) or '') != (row.get(k) or '') for k in _COMPARE)
 

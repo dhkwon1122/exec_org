@@ -10,6 +10,7 @@ from datetime import date
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
 
+from components import row_form
 from services import absences, auth, outbox, schedules, store
 
 WEEKDAYS = ['월', '화', '수', '목', '금', '토', '일']
@@ -97,16 +98,15 @@ def layout():
                                size='sm'),
                 ], className='d-flex align-items-center my-2'),
                 html.Div(id='ab-imp-note', className='small text-muted mb-1'),
+                row_form.editor('ab-imp-table', form_fields(), add_label='부재 추가'),
                 dash_table.DataTable(
                     id='ab-imp-table', editable=True, row_deletable=True, data=[],
-                    columns=[{'name': '상태', 'id': 'state_label', 'editable': False}, {'name': '임원', 'id': 'person'},
-                             {'name': '종류', 'id': 'kind'}, {'name': '시작', 'id': 'start_date'},
-                             {'name': '종료', 'id': 'end_date'}, {'name': '시간대', 'id': 'time_range'},
-                             {'name': '행선지', 'id': 'place'}, {'name': '일정 내용', 'id': 'content'},
-                             {'name': '메모', 'id': 'note'}],
+                    columns=TABLE_COLUMNS,
                     style_table={'overflowX': 'auto'},
                     style_cell={'textAlign': 'left', 'fontSize': '0.8rem', 'whiteSpace': 'normal', 'height': 'auto'},
                     style_data_conditional=[
+                        row_form.EDIT_STYLE,
+                        {'if': {'filter_query': '{state} = "update"'}, 'backgroundColor': 'rgba(13,110,253,.08)'},
                         {'if': {'filter_query': '{state} = "unknown"'}, 'backgroundColor': 'rgba(220,53,69,.08)'},
                         {'if': {'filter_query': '{state} = "overlap"'}, 'backgroundColor': 'rgba(255,193,7,.12)'},
                         {'if': {'filter_query': '{state} = "same"'}, 'color': '#888'}]),
@@ -313,24 +313,54 @@ def warn_overlap(people, start, end, aid):
 
 # ── 메일로 등록 ───────────────────────────────────────────────────────
 
-_ABS_STATE = {'new': '신규', 'same': '이미 있음', 'overlap': '겹침', 'unknown': '임원 모름'}
+_ABS_STATE = {'new': '신규', 'same': '이미 있음', 'overlap': '겹침', 'unknown': '임원 모름',
+              'linked': '등록됨', 'update': '고침 → 다시 등록하면 수정'}
 
 
 def table_rows(rows: list[dict]) -> list[dict]:
-    """부재 후보 → 표 줄 (상태 칸 포함) — 받은 메일 화면과 같이 씀."""
-    return [{k: r.get(k, '') or '' for k in TABLE_FIELDS + ('state',)} | {'state_label': _ABS_STATE.get(r['state'], '')}
-            for r in absences.preview(rows)]
+    """부재 후보 → 표 줄 (상태 칸 포함, ✎ 칸). 이 메일로 등록한 줄(absence_id)은 '등록됨', 고쳤으면 '수정' 예정."""
+    out = []
+    for r in absences.preview(rows):
+        state = r['state']
+        raw = str(r.get('absence_id') or '').strip()
+        a = absences.get(int(raw)) if raw.isdigit() else None
+        if a and state != 'unknown':
+            c = absences._clean_row(r, date.today())
+            state = 'update' if c is None or absences.differs(a, {**c, 'person_id': r['person_id']}) else 'linked'
+        out.append({k: r.get(k, '') or '' for k in TABLE_FIELDS + ('state', 'absence_id')}
+                   | {'state': state, 'state_label': _ABS_STATE.get(state, ''), 'edit': '✎'})
+    return out
 
 
 TABLE_FIELDS = ('person', 'kind', 'start_date', 'end_date', 'time_range', 'place', 'content', 'note')
-TABLE_COLUMNS = [{'name': '상태', 'id': 'state_label', 'editable': False}, {'name': '임원', 'id': 'person'},
+TABLE_COLUMNS = [row_form.EDIT_COLUMN, {'name': '상태', 'id': 'state_label', 'editable': False}, {'name': '임원', 'id': 'person'},
                  {'name': '종류', 'id': 'kind'}, {'name': '시작', 'id': 'start_date'}, {'name': '종료', 'id': 'end_date'},
                  {'name': '시간대', 'id': 'time_range'}, {'name': '행선지', 'id': 'place'},
                  {'name': '일정 내용', 'id': 'content'}, {'name': '메모', 'id': 'note'}]
 
 
 def blank_row(day: str = '') -> dict:
-    return {**{k: '' for k in TABLE_FIELDS}, 'kind': '휴가', 'start_date': day, 'state': 'unknown', 'state_label': ''}
+    return {**{k: '' for k in TABLE_FIELDS}, 'kind': '휴가', 'start_date': day, 'state': 'unknown', 'state_label': '',
+            'edit': '✎'}
+
+
+def form_fields() -> list[dict]:
+    """줄 고치기 칸 (components/row_form.py)."""
+    return [
+        {'id': 'person', 'label': '임원', 'required': True, 'md': 3,
+         'suggest': lambda: [p['name'] for p in store.list_people(order='rank', role='all')]},
+        {'id': 'kind', 'label': '종류', 'type': 'select', 'options': absences.KINDS, 'md': 2},
+        {'id': 'start_date', 'label': '시작', 'type': 'date', 'required': True, 'md': 2},
+        {'id': 'end_date', 'label': '종료 (하루면 비움)', 'type': 'date', 'md': 2},
+        {'id': 'time_range', 'label': '시간대', 'placeholder': '09:00~12:00 · 오전 · 오후', 'md': 3},
+        {'id': 'place', 'label': '행선지', 'md': 3},
+        {'id': 'content', 'label': '일정 내용', 'md': 5},
+        {'id': 'note', 'label': '메모', 'md': 4},
+    ]
+
+
+row_form.register('ab-imp-table', form_fields(), lambda rows, _d: table_rows(rows), State('ab-imp-date', 'value'),
+                  blank=lambda d: blank_row(d or ''))
 
 
 @callback(Output('ab-imp-modal', 'is_open'), Output('ab-imp-table', 'data'), Output('ab-imp-note', 'children'),
