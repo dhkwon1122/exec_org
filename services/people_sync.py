@@ -386,6 +386,8 @@ def plan_sync() -> dict:
         skip = _skip_of(p)
         diffs = []
         for f in ALL_FIELDS:
+            if f == 'employment_status' and p.status_manual:  # 화면에서 직접 정한 재직상태는 덮지 않는다
+                continue
             old, new = getattr(p, f) or '', e[f]
             if old == new or (f in HR_FIELDS and not new):
                 continue
@@ -503,11 +505,16 @@ def apply_sync(plan: dict, keys) -> dict:
                     p.role = ''
                     updated.append(f'{p.name} (리더 → 임원)')
             if p.source_id and seen and p.role != 'leader':  # 현재 임원 목록에 있으면 재직, 빠졌으면 퇴직·전출
+                gone = (p.status_manual or '') in ('퇴직', '전출')
                 if p.source_id in seen:
-                    p.hr_state = 'current'
                     p.exec_manual = ''  # 직접 올린 임원이 People in SAIT 에도 임원으로 나왔다
-                elif not p.exec_manual:  # 직접 임원으로 올린 사람은 People in SAIT 가 따라올 때까지 재직으로 둔다
+                    # 화면에서 퇴직·전출로 정했으면 People in SAIT 에 아직 남아 있어도 그대로 (따라올 때까지)
+                    p.hr_state = 'former' if gone else 'current'
+                elif not p.exec_manual and p.status_manual not in ('재직', '휴직'):
+                    # 직접 임원으로 올렸거나 재직·휴직으로 정한 사람은 People in SAIT 가 따라올 때까지 그대로 둔다
                     p.hr_state = 'former'
+                    if gone:  # People in SAIT 도 빠졌다 — 직접 정한 표시는 이제 필요 없다
+                        p.status_manual = p.status_manual_at = ''
             if p.id in changed_fields:
                 updated.append(f"{p.name} ({', '.join(changed_fields[p.id])})")
             career_added += save_careers(s, p, careers, existing)

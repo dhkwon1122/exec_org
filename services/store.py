@@ -1482,7 +1482,8 @@ def _person_dict(p: Person) -> dict:
         'source_id': p.source_id or '', 'synced_at': _dt(p.synced_at),
         'created_at': _dt(p.created_at), 'updated_at': _dt(p.updated_at),
         'role': p.role or '', 'assignment': p.assignment or '', 'org_path': p.org_path or '',
-        'exec_manual': p.exec_manual or '',
+        'exec_manual': p.exec_manual or '', 'status_manual': p.status_manual or '',
+        'status_manual_at': p.status_manual_at or '',
         **hr, **hr_figures(hr['birth_year'], hr['hire_date'], hr['promotion_date']),
         # 재직 중 = People in SAIT 현재 임원, 또는 사번 없이 직접 등록해 추적 중인 임원
         'employed': hr['hr_state'] == 'current' or (hr['hr_state'] == '' and bool(p.active)),
@@ -1543,6 +1544,36 @@ def promote_leader(person_id: int, name: str = '', position: str = '', org: str 
             p.note = ((p.note or '') + ('\n' if p.note else '') + note.strip())
         if aliases:
             p.aliases = _join_keywords(_tags(p.aliases) + _tags(_join_keywords(aliases)))
+        s.commit()
+        return _person_dict(p)
+
+
+EMPLOYMENT_CHOICES = ('재직', '휴직', '퇴직', '전출')
+_GONE = ('퇴직', '전출')
+
+
+def set_employment(person_id: int, status: str) -> dict:
+    """재직상태를 직접 정한다 (추적 중지와는 따로 — 퇴직이어도 기록은 계속 이어 본다).
+    퇴직·전출이면 재직 중 목록에서 빠지고(hr_state='former'), 재직·휴직이면 재직 중으로. '' 이면 직접 정한 값을 지우고
+    People in SAIT 값을 따른다 (다음 불러오기 때 맞춘다)."""
+    status = (status or '').strip()
+    if status and status not in EMPLOYMENT_CHOICES:
+        raise ValueError(f"재직상태는 {', '.join(EMPLOYMENT_CHOICES)} 중에서 고르세요.")
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        if p is None:
+            raise ValueError('임원을 찾을 수 없습니다.')
+        if not status:
+            if p.status_manual in _GONE and p.hr_state == 'former' and p.source_id:
+                p.hr_state = 'current'  # 다음 불러오기 때 People in SAIT 기준으로 다시 맞춘다
+            p.status_manual, p.status_manual_at = '', ''
+        else:
+            p.employment_status = status
+            p.status_manual, p.status_manual_at = status, date.today().isoformat()
+            if status in _GONE:
+                p.hr_state = 'former'
+            elif p.hr_state == 'former':
+                p.hr_state = 'current' if p.source_id else ''
         s.commit()
         return _person_dict(p)
 

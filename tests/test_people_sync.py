@@ -413,3 +413,31 @@ def test_deleted_executive_is_not_proposed_again_and_trends_go_to_trash():
     from services.db import ExecExclusion
     with db.SessionLocal() as s:
         assert s.get(ExecExclusion, 'E001') is None
+
+
+def test_manual_employment_status_wins_until_sait_catches_up(env):
+    people_sync.sync_people()
+    kim = next(p for p in store.list_people() if p['name'] == '김영수')
+    p = store.set_employment(kim['id'], '퇴직')
+    assert (p['employment_status'], p['hr_state'], p['active'], p['employed']) == ('퇴직', 'former', True, False)
+    assert p['status_manual'] == '퇴직' and p['status_manual_at']
+    assert kim['id'] not in [x['id'] for x in store.list_people(employed_only=True)]
+    assert kim['id'] in [x['id'] for x in store.list_people()]  # 추적은 계속
+    # People in SAIT 에는 아직 재직 — 불러와도 퇴직 그대로, 재직상태 덮어쓰기 제안도 없음
+    plan = people_sync.plan_sync()
+    assert not any(i.get('person_id') == kim['id'] and i.get('field') == 'employment_status' for i in plan['items'])
+    people_sync.sync_people()
+    q = store.get_person(kim['id'])
+    assert (q['hr_state'], q['employment_status'], q['status_manual']) == ('former', '퇴직', '퇴직')
+    # People in SAIT 임원 목록에서도 빠지면 직접 정한 표시가 풀린다
+    _researchers(env, [r for r in ROWS if r[0] != 'E001'])
+    people_sync.sync_people()
+    q = store.get_person(kim['id'])
+    assert (q['hr_state'], q['status_manual']) == ('former', '')
+    # 직접 정한 값을 지우면 SAIT 값을 따른다 / 잘못된 값은 막는다
+    lee = next(p for p in store.list_people() if p['name'] == '이민정')
+    store.set_employment(lee['id'], '휴직')
+    assert store.get_person(lee['id'])['employed']
+    assert store.set_employment(lee['id'], '')['status_manual'] == ''
+    with pytest.raises(ValueError):
+        store.set_employment(lee['id'], '사라짐')
