@@ -358,9 +358,14 @@ def plan_sync() -> dict:
     for p in people:
         if not p.source_id and p.role != 'leader':  # 리더(services/leader_sync.py)는 이름으로 잇지 않는다
             unlinked_by_name.setdefault(p.name, []).append(p)
+    from services.db import ExecExclusion
+    with db.SessionLocal() as s:
+        excluded = set(s.scalars(select(ExecExclusion.source_id)))  # 화면에서 지운 임원 — 다시 넣자고 하지 않는다
     for e, is_past in [(e, False) for e in execs] + [(e, True) for e in past]:
         sid = e['source_id']
         p = linked.get(sid)
+        if p is None and sid in excluded:
+            continue
         if p is None and len(unlinked_by_name.get(e['name'], [])) == 1:
             p = unlinked_by_name[e['name']][0]
             items.append({'key': f'link:{sid}', 'kind': 'link', 'source_id': sid, 'person_id': p.id,

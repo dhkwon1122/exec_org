@@ -299,7 +299,7 @@ def add_leader(name: str, assignment: str = '', org: str = '', source_id: str = 
     return p
 
 
-def delete_leaders(person_ids: list[int], by: str = '') -> dict:
+def delete_leaders(person_ids: list[int], by: str = '', trash_orphans: bool = False) -> dict:
     """리더 명단에서 지운다 → {'deleted': [이름], 'blocked': [(이름, 이유)], 'execs': [이름]}.
     임원은 지우지 않는다(임원 화면에서). People in SAIT 사번이 있는 리더는 다음 불러오기에서 다시 생기지 않게
     사번을 제외 목록에 남긴다. 그 사람에게만 걸린 동향이 있으면 지우지 않는다(store.delete_person)."""
@@ -313,7 +313,7 @@ def delete_leaders(person_ids: list[int], by: str = '') -> dict:
             out['execs'].append(p['name'])
             continue
         try:
-            store.delete_person(p['id'])
+            store.delete_person(p['id'], trash_orphans=trash_orphans, by=by)
         except ValueError as e:
             out['blocked'].append((p['name'], str(e).replace('이 임원에게만', '이 사람에게만')))
             continue

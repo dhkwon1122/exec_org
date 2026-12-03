@@ -425,6 +425,17 @@ class PersonEvaluation(Base):
     updated_at = Column(DateTime, default=_now, onupdate=_now)
 
 
+class ExecExclusion(Base):
+    """지운 임원의 사번 — People in SAIT 임원 불러오기(services/people_sync.py)가 다시 추가하자고 하지 않는다.
+    같은 사번으로 임원을 직접 추가하면 풀린다."""
+    __tablename__ = 'exec_exclusions'
+
+    source_id = Column(String(50), primary_key=True)
+    name = Column(String(100), default='')
+    excluded_by = Column(String(100), default='')
+    created_at = Column(DateTime, default=_now)
+
+
 class LeaderExclusion(Base):
     """리더 명단에서 지운 사번 — 다음 리더 불러오기(services/leader_sync.py)에서 다시 추가하지 않는다.
     같은 사번을 '직접 추가'하면 풀린다."""

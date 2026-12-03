@@ -27,6 +27,7 @@ def layout(person_id=None, **_):
         dcc.Store(id='pp-pending', data=[]),
         dcc.Interval(id='pp-poll', interval=3000, disabled=True),
         dcc.Location(id='pp-redirect', refresh='callback-nav'),
+        dcc.ConfirmDialog(id='pe-del-confirm'),  # 이 사람에게만 연결된 동향이 있을 때 — 휴지통으로 보내고 지울지
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('임원 정보 수정')),
             dbc.ModalBody([dbc.Row([dbc.Col([dbc.Label('직책 (리더)'),
@@ -311,13 +312,9 @@ def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases,
         return (nu,) * 11
     try:
         if trig == 'pe-delete':
-            if p['role'] == 'leader':  # 다시 불러와도 생기지 않게 (services/leaders.py delete_leaders)
-                res = leaders.delete_leaders([pid], by=auth.current_name())
-                if res['blocked']:
-                    raise ValueError(res['blocked'][0][1])
-            else:
-                store.delete_person(pid)
-            return (False,) + (nu,) * 5 + ('', False, nu, '/leaders' if p['role'] == 'leader' else '/people', nu)
+            if store.orphan_trend_count(pid):  # 이 사람에게만 연결된 동향 — 확인 창(delete_with_trends)에서 묻는다
+                return (nu,) * 11
+            return (False,) + (nu,) * 5 + ('', False, nu, _delete(p), nu)
         store.update_person(pid, name=name, position=position or '', org=org or '', aliases=aliases or '',
                             note=note or '', assignment=assignment or '',
                             **({'source_id': sid} if (sid or '').strip() and not p['source_id'] else {}))
@@ -449,3 +446,45 @@ def change_role(clicks, pid, n):
     else:
         store.demote_to_leader(pid)
     return (n or 0) + 1
+
+
+def _delete(p: dict, trash_orphans: bool = False) -> str:
+    """사람을 지우고 돌아갈 목록 주소. 리더는 다시 불러와도 생기지 않게 (services/leaders.py delete_leaders),
+    임원은 사번을 남겨 다음 임원 불러오기에서 다시 넣자고 하지 않는다 (store.delete_person)."""
+    if p['role'] == 'leader':
+        res = leaders.delete_leaders([p['id']], by=auth.current_name(), trash_orphans=trash_orphans)
+        if res['blocked']:
+            raise ValueError(res['blocked'][0][1])
+        return '/leaders'
+    store.delete_person(p['id'], trash_orphans=trash_orphans, by=auth.current_name())
+    return '/people'
+
+
+@callback(Output('pe-del-confirm', 'displayed'), Output('pe-del-confirm', 'message'),
+          Input('pe-delete', 'n_clicks'), State('pp-id', 'data'), prevent_initial_call=True)
+def ask_delete(n, pid):
+    """이 사람에게만 연결된 동향이 있으면 — 휴지통으로 보내고 지울지 묻는다."""
+    if not n:
+        return no_update, no_update
+    count = store.orphan_trend_count(pid)
+    if not count:
+        return False, no_update
+    p = store.get_person(pid) or {}
+    return True, (f"{p.get('name', '')} 을(를) 지울까요?\n\n이 사람에게만 연결된 동향 {count}건은 함께 휴지통으로 보냅니다 "
+                  '(휴지통에서 되살릴 수 있지만 이 사람과의 연결은 풀립니다).\n'
+                  '기록을 남기고 목록에서만 빼려면 취소하고 "추적 중지"를 쓰세요.')
+
+
+@callback(Output('pp-redirect', 'pathname', allow_duplicate=True), Output('pe-error', 'children', allow_duplicate=True),
+          Output('pe-error', 'is_open', allow_duplicate=True), Output('pe-modal', 'is_open', allow_duplicate=True),
+          Input('pe-del-confirm', 'submit_n_clicks'), State('pp-id', 'data'), prevent_initial_call=True)
+def delete_with_trends(n, pid):
+    if not n:
+        return (no_update,) * 4
+    p = store.get_person(pid)
+    if p is None:
+        return '/people', '', False, False
+    try:
+        return _delete(p, trash_orphans=True), '', False, False
+    except ValueError as e:
+        return no_update, str(e), True, True
