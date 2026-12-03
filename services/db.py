@@ -740,6 +740,19 @@ class Embedding(Base):
     updated_at = Column(DateTime, default=_now)
 
 
+class EmbeddingPassage(Base):
+    """원문 전체의 겹치는 구간들. 상위 embeddings 행 교체와 함께 원자적으로 갱신한다."""
+    __tablename__ = 'embedding_passages'
+    __table_args__ = (UniqueConstraint('embedding_id', 'position', name='uq_embedding_passage'),)
+
+    id = Column(Integer, primary_key=True)
+    embedding_id = Column(Integer, ForeignKey('embeddings.id', ondelete='CASCADE'), nullable=False, index=True)
+    position = Column(Integer, nullable=False)
+    start_offset = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    vector = Column(LargeBinary, nullable=False)
+
+
 class GlossaryTerm(Base):
     """사내 용어집 (services/glossary.py) — 사람이 아닌 것(조직·과제·회의·약어 등)의 대표 용어와 같은 말.
     검색할 때 같은 말로도 찾고, AI 에게 원문에 나온 용어의 뜻을 알려 주고, AI 태그를 대표 용어로 맞춘다.

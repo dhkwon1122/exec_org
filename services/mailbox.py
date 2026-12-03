@@ -149,9 +149,9 @@ def list_mails(status: list[str] | None = None, limit: int = 200, category: int 
         if ids is not None:  # 이 메일들만 (의미 검색 결과)
             stmt = stmt.where(InboundMail.id.in_(ids or [0]))
         for term in store.search_terms(query):
-            like = f'%{term}%'
-            stmt = stmt.where(or_(InboundMail.subject.ilike(like), InboundMail.sender.ilike(like),
-                                  InboundMail.body.ilike(like)))
+            from services import glossary
+            stmt = stmt.where(or_(*(col.ilike(store.search_pattern(word), escape='\\') for word in glossary.expand(term)
+                                     for col in (InboundMail.subject, InboundMail.sender, InboundMail.body))))
         if date_from:
             stmt = stmt.where(InboundMail.mail_date >= date_from)
         if date_to:
@@ -170,12 +170,16 @@ def similar_mails(query: str, exclude: set[int] | None = None, limit: int = 10, 
     """검색어와 뜻이 비슷한 받은 메일 (의미 검색, services/embed.py) — 글자가 같지 않아도. 유사도 'score' 높은 순.
     임베딩 서버가 없으면 []. 연결 실패는 embed.EmbedError 그대로."""
     from services import embed
-    hits = [h for h in embed.search(query, kinds=('inbox',), limit=limit * 3) if h['id'] not in (exclude or set())]
+    hits = embed.search(query, kinds=('inbox',), limit=limit,
+                        filters={'date_from': date_from, 'date_to': date_to, 'status': status},
+                        exclude={'inbox': exclude or set()}, with_passages=True)
     if not hits:
         return []
-    score = {h['id']: h['score'] for h in hits}
-    rows = list_mails(status, limit=len(hits), ids=list(score), date_from=date_from, date_to=date_to)
-    return sorted(({**m, 'score': score[m['id']]} for m in rows), key=lambda m: -m['score'])[:limit]
+    matches = {h['id']: h for h in hits}
+    rows = list_mails(status, limit=len(hits), ids=list(matches), date_from=date_from, date_to=date_to)
+    return sorted(({**m, 'score': matches[m['id']]['score'],
+                    'matched_passage': matches[m['id']].get('passage', '')} for m in rows),
+                  key=lambda m: -m['score'])[:limit]
 
 
 def snippet(text: str, terms: list[str], width: int = 120) -> str:

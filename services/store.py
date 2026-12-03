@@ -13,7 +13,7 @@ import re
 import uuid
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import and_, false, func, or_, select, update
+from sqlalchemy import and_, case, false, func, or_, select, update
 from sqlalchemy.orm import aliased, object_session
 
 from services import db, records
@@ -140,6 +140,11 @@ def _load_json_list(v: str) -> list:
 def search_terms(query: str) -> list[str]:
     """공백으로 나눈 검색어. "따옴표 묶음"은 한 덩어리로 취급한다."""
     return [a or b for a, b in re.findall(r'"([^"]+)"|(\S+)', query or '') if (a or b).strip()]
+
+
+def search_pattern(word: str) -> str:
+    """LIKE 의 %, _ 도 사용자가 입력한 글자 그대로 찾는다."""
+    return '%' + word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
 
 
 def norm_sid(v) -> str:
@@ -835,17 +840,15 @@ def delete_history(entry_id: int, actor: str = '') -> None:
 def _history_match(like: str, other_task):
     """이력이 like 를 원문·AI 정리·작성자·업무명(걸친 업무 포함)·붙은 자료·연결된 임원 중 어디에든 가졌는지."""
     ref_hist = select(Reference.history_id).where(Reference.history_id.is_not(None), or_(
-        Reference.title.like(like), Reference.url.like(like), Reference.file_name.like(like),
-        Reference.note.like(like)))
+        Reference.title.ilike(like, escape='\\'), Reference.url.ilike(like, escape='\\'),
+        Reference.file_name.ilike(like, escape='\\'), Reference.note.ilike(like, escape='\\')))
     person_hist = select(HistoryPerson.history_id).join(Person, Person.id == HistoryPerson.person_id).where(
-        or_(Person.name.like(like), Person.aliases.like(like), Person.position.like(like),
-            Person.org.like(like)))
-    return or_(HistoryEntry.content.like(like), HistoryEntry.title.like(like),
-               HistoryEntry.summary.like(like), HistoryEntry.keywords.like(like),
-               HistoryEntry.author.like(like), Task.title.like(like),
+        or_(*(col.ilike(like, escape='\\') for col in (Person.name, Person.aliases, Person.position, Person.org))))
+    return or_(*(col.ilike(like, escape='\\') for col in (HistoryEntry.content, HistoryEntry.title,
+               HistoryEntry.summary, HistoryEntry.keywords, HistoryEntry.author, Task.title)),
                HistoryEntry.id.in_(select(HistoryTask.history_id)
                                    .join(other_task, other_task.id == HistoryTask.task_id)
-                                   .where(other_task.title.like(like))),
+                                   .where(other_task.title.ilike(like, escape='\\'))),
                HistoryEntry.id.in_(ref_hist), HistoryEntry.id.in_(person_hist))
 
 
@@ -863,8 +866,15 @@ def search_history(query: str = '', entry_types: list[str] | None = None, author
                               .where(HistoryBookmark.user_id == bookmark_user)))
         other_task = aliased(Task)  # 함께 걸친 업무의 제목 (바깥 Task 와 섞이지 않게 별칭)
         from services import glossary
+        relevance = []
         for term in search_terms(query):  # 검색어마다 — 용어집의 같은 말 중 하나라도 있으면
-            stmt = stmt.where(or_(*(_history_match(f'%{w}%', other_task) for w in glossary.expand(term))))
+            words = glossary.expand(term)
+            stmt = stmt.where(or_(*(_history_match(search_pattern(w), other_task) for w in words)))
+            title_match = or_(*(HistoryEntry.title.ilike(search_pattern(w), escape='\\') for w in words))
+            body_match = or_(*(HistoryEntry.content.ilike(search_pattern(w), escape='\\') for w in words))
+            summary_match = or_(*(col.ilike(search_pattern(w), escape='\\') for w in words
+                                  for col in (HistoryEntry.summary, HistoryEntry.keywords)))
+            relevance.append(case((title_match, 8), (body_match, 5), (summary_match, 3), else_=0))
         if ids is not None:
             stmt = stmt.where(HistoryEntry.id.in_(ids or [0]))
         if entry_types:
@@ -882,6 +892,8 @@ def search_history(query: str = '', entry_types: list[str] | None = None, author
             stmt = stmt.where(HistoryEntry.occurred_at >= datetime.fromisoformat(date_from))
         if date_to:  # 그날 하루 전체 포함
             stmt = stmt.where(HistoryEntry.occurred_at < datetime.fromisoformat(date_to) + timedelta(days=1))
+        if relevance:
+            stmt = stmt.order_by(sum(relevance).desc())
         rows = s.execute(stmt.order_by(HistoryEntry.occurred_at.desc(), HistoryEntry.id.desc()).limit(limit))
         return _decorate(s, [{**_history_dict(h), 'task_title': title} for h, title in rows])
 
