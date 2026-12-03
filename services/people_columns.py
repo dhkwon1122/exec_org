@@ -76,6 +76,8 @@ def _extra(person_ids: list[int]) -> tuple[dict, dict, dict]:
 
 
 def _status(p: dict) -> str:
+    if p.get('status_manual'):  # 화면에서 직접 정한 재직상태 (People in SAIT 반영 전)
+        return p['status_manual']
     if p['hr_state'] == 'former':
         return '퇴직·전출'
     return p['employment_status'] or ('재직' if p['hr_state'] == 'current' else '')

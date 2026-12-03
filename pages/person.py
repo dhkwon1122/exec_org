@@ -31,7 +31,15 @@ def layout(person_id=None, **_):
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('임원 정보 수정')),
             dbc.ModalBody([dbc.Row([dbc.Col([dbc.Label('직책 (리더)'),
-                                             dbc.Input(id='pe-assignment', placeholder='예: 팀장')], md=4)],
+                                             dbc.Input(id='pe-assignment', placeholder='예: 팀장')], md=4),
+                                    dbc.Col([dbc.Label('재직상태'),
+                                             dbc.Select(id='pe-emp', value='', options=[
+                                                 {'label': 'People in SAIT 값 따르기', 'value': ''}]
+                                                 + [{'label': f'{x} (직접 정함)', 'value': x}
+                                                    for x in store.EMPLOYMENT_CHOICES]),
+                                             html.Div('People in SAIT 에 아직 반영되지 않은 퇴직·휴직 등을 지금 상태로 — 추적 중지와는 '
+                                                      '따로라 기록은 계속 이어 봅니다. 불러오기가 덮지 않고, 퇴직·전출은 SAIT 임원 목록에서도 '
+                                                      '빠지면 직접 정한 표시가 풀립니다.', className='small text-muted mt-1')], md=8)],
                                    className='mb-2'), *person_form('pe')]),
             dbc.ModalFooter([
                 dbc.Button('삭제', id='pe-delete', color='danger', outline=True, className='me-auto'),
@@ -237,7 +245,8 @@ def _hr_line(p: dict):
     """인사 정보 한 줄 — 사번·재직상태·연차·나이·최종학력·입사일·근속 (People in SAIT 에서 불러온 값)."""
     parts = [
         ('사번', p['source_id']),
-        ('재직상태', '퇴직·전출' if p['hr_state'] == 'former' else p['employment_status']),
+        ('재직상태', (p['status_manual'] + f" (직접 정함 {p['status_manual_at']} · SAIT 반영 전)") if p['status_manual']
+                     else '퇴직·전출' if p['hr_state'] == 'former' else p['employment_status']),
         ('연차', f"{p['grade_years']}년차" if p['grade_years'] is not None else ''),
         ('나이', f"{p['age']}세 ({p['birth_year']}년생)" if p['age'] is not None else ''),
         ('최종학력', p['education']),
@@ -293,8 +302,8 @@ def poll_ai(_, pid, pending, n):
           State('pp-id', 'data'), State('pe-name', 'value'), State('pe-position', 'value'), State('pe-org', 'value'),
           State('pe-aliases', 'value'), State('pe-note', 'value'), State('pe-assignment', 'value'),
           State('pe-sid', 'value'),
-          State('pp-refresh', 'data'), prevent_initial_call=True)
-def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases, note, assignment, sid, n):
+          State('pp-refresh', 'data'), State('pe-emp', 'value'), prevent_initial_call=True)
+def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases, note, assignment, sid, n, emp=''):
     nu = no_update
     trig = ctx.triggered_id
     if trig is None or (trig in ('pe-open', 'pp-toggle-active') and not ctx.triggered[0]['value']):
@@ -318,6 +327,8 @@ def edit_person(n_open, _c, _s, _d, n_toggle, pid, name, position, org, aliases,
         store.update_person(pid, name=name, position=position or '', org=org or '', aliases=aliases or '',
                             note=note or '', assignment=assignment or '',
                             **({'source_id': sid} if (sid or '').strip() and not p['source_id'] else {}))
+        if (emp or '') != (p.get('status_manual') or ''):  # 재직상태를 직접 정하거나 SAIT 값으로 되돌림
+            store.set_employment(pid, emp or '')
     except ValueError as e:
         return (True,) + (nu,) * 5 + (str(e), True, nu, nu, nu)
     return (False,) + (nu,) * 5 + ('', False, (n or 0) + 1, nu, nu)
@@ -488,3 +499,12 @@ def delete_with_trends(n, pid):
         return _delete(p, trash_orphans=True), '', False, False
     except ValueError as e:
         return no_update, str(e), True, True
+
+
+@callback(Output('pe-emp', 'value'), Input('pe-open', 'n_clicks'), State('pp-id', 'data'), prevent_initial_call=True)
+def fill_employment(n, pid):
+    """수정 창을 열면 직접 정한 재직상태 (없으면 'People in SAIT 값 따르기')."""
+    if not n:
+        return no_update
+    p = store.get_person(pid) or {}
+    return p.get('status_manual') or ''

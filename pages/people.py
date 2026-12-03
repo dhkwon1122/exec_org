@@ -135,6 +135,11 @@ def _num(v, unit=''):
 
 
 def _status_cell(p):
+    if p.get('status_manual'):  # 화면에서 직접 정한 재직상태 (People in SAIT 반영 전)
+        gone = p['status_manual'] in ('퇴직', '전출')
+        return dbc.Badge(p['status_manual'] + '*', color='secondary' if gone else 'success' if p['status_manual'] == '재직'
+                         else 'warning', text_color=None if gone or p['status_manual'] == '재직' else 'dark',
+                         title=f"{p['status_manual_at']} 직접 정함 — People in SAIT 반영 전")
     if p['hr_state'] == 'former':
         return dbc.Badge('퇴직·전출', color='secondary')
     status = p['employment_status'] or ('재직' if p['hr_state'] == 'current' else '-')

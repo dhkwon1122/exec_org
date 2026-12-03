@@ -334,6 +334,10 @@ class Person(Base):
     # 리더를 직접 임원으로 올린 날 (YYYY-MM-DD) — People in SAIT 임원 목록에 아직 없어도 임원으로 두고(퇴직 처리·리더로
     # 되돌리기 안 함) 직책구분은 임원/Master. People in SAIT 에 임원으로 나오면 비운다
     exec_manual = Column(String(10), default='')
+    # 화면에서 직접 정한 재직상태 (재직·휴직·퇴직·전출) — People in SAIT 에 아직 반영되지 않았어도 지금 상태로.
+    # 불러오기가 이 값을 덮지 않고, 퇴직·전출은 People in SAIT 임원 목록에서도 빠지면 비운다
+    status_manual = Column(String(10), default='')
+    status_manual_at = Column(String(10), default='')
     created_at = Column(DateTime, default=_now)
     updated_at = Column(DateTime, default=_now, onupdate=_now)
 
