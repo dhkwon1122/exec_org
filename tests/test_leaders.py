@@ -526,3 +526,25 @@ def test_columns_per_reference_date(tmp_path, monkeypatch):
     assert leader_versions.get('2026-03-01')['rows'][0]['비고'] == '휴직 복귀'
     with pytest.raises(ValueError):
         leader_versions.edit_cell('2026-03-01', str(a['id']), 'CL', 'CL5')  # 그날 숨긴 칸
+
+
+def test_row_refresh_after_edit_shows_saved_values():
+    import json
+    import app  # noqa: F401 — 페이지 등록
+    from pages import leaders as page
+    from services import leaders, store
+    from services.db import Person
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    with db.SessionLocal() as s:
+        s.get(Person, a['id']).leader_info = json.dumps({'Platform': 'AI센터'}, ensure_ascii=False)
+        s.commit()
+    assert leaders.sait_values(a['id'])['Platform'] == 'AI센터'
+    cols = ['성명', 'Platform', '보직 수행시작일', '보직 수행기간']
+    saved, errors = page._save_cells('', a['id'], {'Platform': 'DS부문', '보직 수행시작일': '2023.3.1', '없는칸': 'x'}, '나')
+    assert saved == ['Platform', '보직 수행시작일'] and errors and '없는칸' in errors[0]
+    row = page._fresh_row('', a['id'], cols)
+    assert row['Platform'] == 'DS부문' and '|Platform|' in row['ov'] and row['보직 수행시작일'] == '2023-03-01'
+    assert row['보직 수행기간'].endswith('년') and row['edit'] == '✎'
+    page._save_cells('', a['id'], {'Platform': ''}, '나')  # 비우면 SAIT 값으로
+    row = page._fresh_row('', a['id'], cols)
+    assert row['Platform'] == 'AI센터' and row['ov'] == '||'

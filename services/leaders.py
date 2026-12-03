@@ -341,6 +341,14 @@ def status_row(person_id: int) -> dict | None:
         return {**row, 'person_id': p.id, 'role': p.role or ''}
 
 
+def sait_values(person_id: int) -> dict:
+    """People in SAIT 에서 읽은 칸 값 (고친 값과 상관없이) — 고치기 칸에 'SAIT 값' 으로 보여 준다."""
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        info = _loads(p.leader_info) if p else {}
+    return {c: str(info.get(c) or '') for c in FROM_DB if c not in COMPUTED}
+
+
 def people_choices() -> list[dict]:
     """명단에 넣을 수 있는 사람 — 리더(지난 리더 포함)와 임원. [{'id', 'label'}]"""
     with db.SessionLocal() as s:
