@@ -6,7 +6,7 @@ from datetime import date
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_update
+from dash import ALL, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import ui
 from services import auth, leader_sync, leader_versions, leaders
@@ -14,6 +14,8 @@ from services import auth, leader_sync, leader_versions, leaders
 dash.register_page(__name__, path='/leaders', name='리더', title='업무 기록 · 리더')
 
 _LINK = '상세'
+_EDIT = 'edit'  # 줄 맨 앞 ✎ — 누르면 줄 고치기 창
+_ROW_META = (_LINK, _EDIT, 'id', 'former', 'ov')
 _PLAN_KINDS = [('add', '새 리더'), ('set', '바뀐 정보'), ('former', '지난 리더로 (리더급에서 빠짐)'),
                ('extras', '경력·발령 · 평가 · 리더십진단')]
 
@@ -22,6 +24,18 @@ def layout(**_):
     return html.Div([
         ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·R.Master·임원 — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
+        dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
+        dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
+        dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle(id='le-head')),
+            dbc.ModalBody([
+                html.Div(id='le-hint', className='small text-muted mb-2'),
+                html.Div(id='le-body'),
+                dbc.Alert(id='le-error', color='warning', is_open=False, className='small py-1 mt-2 mb-0'),
+            ]),
+            dbc.ModalFooter([dbc.Button('취소', id='le-cancel', color='secondary', outline=True),
+                             dbc.Button('저장', id='le-save', color='primary')]),
+        ], id='le-modal', is_open=False, size='lg', scrollable=True),
         dcc.Download(id='ld-download'),
         dcc.Store(id='lp-plan'),
         dbc.Modal([
@@ -174,7 +188,9 @@ def layout(**_):
             style_cell_conditional=[{'if': {'column_id': c}, 'textAlign': 'center'}
                                     for c in ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', 'CL')],
             style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)', 'whiteSpace': 'normal'},
-            style_data_conditional=[{'if': {'filter_query': '{former} = 1'}, 'color': '#9aa0a6'}]
+            style_data_conditional=[{'if': {'filter_query': '{former} = 1'}, 'color': '#9aa0a6'},
+                                    {'if': {'column_id': _EDIT}, 'cursor': 'pointer', 'color': 'var(--bs-primary)',
+                                     'width': '28px', 'textAlign': 'center'}]
             + [{'if': {'column_id': c}, 'backgroundColor': 'var(--bs-tertiary-bg)'} for c in leaders.FROM_DB]
             # People in SAIT 값을 고친 칸 — 노랗게 (비우면 SAIT 값으로 돌아감)
             + [{'if': {'filter_query': f'{{ov}} contains "|{c}|"', 'column_id': c},
@@ -196,7 +212,7 @@ def _row(r: dict, cols: list[str]) -> dict:
     link = f"[{'지난 리더' if r['former'] else '열기'}](/people/{r['id']})"
     ov = '|' + '|'.join(c for c in r.get('edited') or [] if c in leaders.FROM_DB) + '|'  # SAIT 값을 고친 칸
     return {**{c: r.get(c, '') for c in cols}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0,
-            'ov': ov}
+            'ov': ov, _EDIT: '✎'}
 
 
 def _is_today(day: str | None) -> bool:
@@ -206,14 +222,15 @@ def _is_today(day: str | None) -> bool:
 def _columns(live: bool, cols: list[str]) -> list[dict]:
     """보이는 칸 — 계산하는 칸(보직 수행기간)만 잠근다. People in SAIT 에서 읽는 칸도 고칠 수 있다."""
     locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
-    return [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in cols] \
+    return [{'id': _EDIT, 'name': '', 'editable': False}] \
+        + [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in cols] \
         + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}]
 
 
 def _version_row(r: dict, cols: list[str]) -> dict:
     pid = r.get('person_id')
     return {**{c: r.get(c, '') for c in cols}, _LINK: f'[열기](/people/{pid})' if pid else '',
-            'id': leader_versions.row_key(r), 'former': 0}
+            'id': leader_versions.row_key(r), 'former': 0, _EDIT: '✎'}
 
 
 @callback(Output('ld-table', 'data'), Output('ld-count', 'children'), Output('ld-table', 'columns'),
@@ -263,8 +280,8 @@ def _diff_view(d: dict, title: str):
 @callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'),
           Output('ld-ver-download', 'style'), Output('ld-ver-delete', 'style'), Output('ld-ver-save', 'style'),
           Output('ld-add-person', 'options'), Output('ld-add-person', 'value'), Output('ld-former', 'disabled'),
-          Input('ld-refresh', 'data'), Input('ld-date', 'value'))
-def versions(_, day):
+          Input('ld-refresh', 'data'), Input('ld-date', 'value'), Input('ld-info-refresh', 'data'))
+def versions(_, day, _info=None):
     """기준일 안내 — 그날 버전인지·가져온 것인지, 직전 버전과의 비교, 명단에 넣을 수 있는 사람."""
     vs = leader_versions.list_versions()
     opts = [{'label': '저장된 기준일로 이동…', 'value': ''}] + [
@@ -351,36 +368,158 @@ def download_version(n, day):
     return dcc.send_bytes(leader_versions.export_xlsx(v), leader_versions.export_filename(v))
 
 
-@callback(Output('ld-saved', 'children'), Output('ld-refresh', 'data', allow_duplicate=True),
+def _save_cells(day: str, key, changes: dict, by: str) -> tuple[list[str], list[str]]:
+    """한 줄의 바뀐 칸들을 저장 → (저장한 칸, 못 한 까닭). 오늘 기준이면 사람의 현황 칸에, 다른 기준일이면 그 버전에."""
+    saved, errors = [], []
+    for c, v in changes.items():
+        try:
+            if _is_today(day):
+                leaders.save_status(int(key), c, v)
+            else:
+                leader_versions.edit_cell(day, key, c, v, by=by)
+            saved.append(c)
+        except ValueError as e:
+            errors.append(f'{c}: {e}')
+    return saved, errors
+
+
+def _fresh_row(day: str, key, cols: list[str]) -> dict | None:
+    """저장한 뒤 표에 다시 넣을 줄 — 보직 수행기간 계산·SAIT 값으로 되돌림·고친 칸 표시까지 반영된 값."""
+    if _is_today(day):
+        r = next((x for x in leaders.list_status(include_former=True) if x['id'] == int(key)), None)
+        return _row(r, cols) if r else None
+    rows, _ = leader_versions.rows_for(day)
+    r = next((x for x in rows if leader_versions.row_key(x) == str(key)), None)
+    return _version_row(r, cols) if r else None
+
+
+def _done_message(day, names: list[str], errors: list[str]):
+    where = '' if _is_today(day) else f' ({day} 기준)'
+    parts = []
+    if names:
+        parts.append(html.Span(f"저장했습니다{where}: {', '.join(names)}", className='text-success'))
+    if errors:
+        parts.append(html.Div('저장하지 못한 칸 — ' + ' / '.join(errors), className='text-danger'))
+    return parts or no_update
+
+
+@callback(Output('ld-saved', 'children'), Output('ld-table', 'data', allow_duplicate=True),
+          Output('ld-info-refresh', 'data'),
           Input('ld-table', 'data_timestamp'), State('ld-table', 'data'),
-          State('ld-table', 'data_previous'), State('ld-date', 'value'), State('ld-refresh', 'data'),
-          prevent_initial_call=True)
-def save_edit(_ts, rows, prev, day, r):
-    """사람이 칸을 고쳤을 때만(data_timestamp — 표를 새로 그릴 때는 바뀌지 않음) 바뀐 칸을 저장.
-    오늘 기준이면 사람의 현황 칸에(오늘 버전도 맞춤), 다른 기준일이면 그 기준일 버전에."""
+          State('ld-table', 'data_previous'), State('ld-date', 'value'), State('ld-table', 'columns'),
+          State('ld-info-refresh', 'data'), prevent_initial_call=True)
+def save_edit(_ts, rows, prev, day, columns, n):
+    """표 칸을 바로 고쳤을 때 — 바뀐 칸만 저장하고, 그 줄만 저장된 값으로 다시 채운다(Patch — 다른 칸을 고치는 중이어도
+    지우지 않음). 오늘 기준이면 사람의 현황 칸에(오늘 버전도 맞춤), 다른 기준일이면 그 기준일 버전에."""
     if not prev or not rows:
-        return no_update, no_update
+        return no_update, no_update, no_update
     before = {x['id']: x for x in prev}
-    saved, by = [], auth.current_name()
+    cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META]
+    by = auth.current_name()
     fresh = not _is_today(day) and leader_versions.get(day) is None  # 이 기준일 버전이 처음 생긴다 → 안내를 다시
-    for row in rows:
-        r_ = row
-        old = before.get(r_['id'])
+    names, errors, patch = [], [], Patch()
+    for i, row in enumerate(rows):
+        old = before.get(row['id'])
         if old is None:
             continue
-        for c in [k for k in r_ if k not in (_LINK, 'id', 'former', 'ov')]:
-            if (r_.get(c) or '') != (old.get(c) or ''):
-                if _is_today(day):
-                    leaders.save_status(r_['id'], c, r_.get(c) or '')
-                else:
-                    leader_versions.edit_cell(day, r_['id'], c, r_.get(c) or '', by=by)
-                saved.append(f"{r_.get('성명') or ''} {c}")
+        changes = {c: str(row.get(c) or '').strip() for c in row if c not in _ROW_META
+                   and (row.get(c) or '') != (old.get(c) or '')}
+        if not changes:
+            continue
+        saved, errs = _save_cells(day, row['id'], changes, by)
+        names += [f"{row.get('성명') or ''} {c}" for c in saved]
+        errors += [f"{row.get('성명') or ''} {e}" for e in errs]
+        new = _fresh_row(day, row['id'], cols)
+        if new:
+            for c in cols + ['ov']:
+                if c in new:
+                    patch[i][c] = new[c]
+    if names and _is_today(day):
+        leader_versions.save_if_changed(by=by, note='화면에서 고침')
+    if not names and not errors:
+        return no_update, no_update, no_update
+    return _done_message(day, names, errors), patch, ((n or 0) + 1 if fresh else no_update)
+
+
+# ── 줄 고치기 창 (✎) — 칸마다 입력 칸으로: 날짜는 날짜 고르기, O 칸·직책구분은 고르기 ─────────
+
+_MARKS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
+
+
+def _field(c: str, v: str, live: bool, sait: dict):
+    fid = {'type': 'le-f', 'col': c}
+    if c in _MARKS:
+        ctl = dbc.Select(id=fid, size='sm', value=v or '', options=[{'label': '(빈칸)', 'value': ''}, {'label': 'O', 'value': 'O'}])
+    elif c == '직책구분':
+        ctl = dbc.Select(id=fid, size='sm', value=v or '', options=[{'label': '(빈칸)', 'value': ''}]
+                         + [{'label': k, 'value': k} for k in leaders.KIND_ORDER])
+    elif c == '보직 수행시작일':
+        ctl = dbc.Input(id=fid, size='sm', type='date', value=leaders.norm_start_date(v) if v else '')
+    else:
+        ctl = dbc.Input(id=fid, size='sm', value=v or '', autoComplete='off',
+                        placeholder=f"SAIT 값: {sait.get(c) or '(없음)'}" if live and c in sait else '')
+    note = (html.Div(f"SAIT 값: {sait.get(c) or '(없음)'} — 비우면 SAIT 값으로", className='text-muted',
+                     style={'fontSize': '0.72rem'}) if live and c in sait else None)
+    return dbc.Col([dbc.Label(c, className='small mb-0'), ctl, note], md=4, className='mb-2')
+
+
+@callback(Output('le-modal', 'is_open'), Output('le-head', 'children'), Output('le-hint', 'children'),
+          Output('le-body', 'children'), Output('le-key', 'data'), Output('le-error', 'is_open'),
+          Output('ld-table', 'active_cell'),
+          Input('ld-table', 'active_cell'), State('ld-table', 'derived_viewport_data'), State('ld-table', 'data'),
+          State('ld-table', 'columns'), State('ld-date', 'value'), prevent_initial_call=True)
+def open_row_editor(cell, view, rows, columns, day):
+    """줄 맨 앞 ✎ 를 누르면 그 줄의 칸을 입력 칸으로 (표 칸을 바로 고치기보다 한글 입력·날짜 고르기가 편하게)."""
+    nu = no_update
+    if not cell or cell.get('column_id') != _EDIT:
+        return (nu,) * 7
+    shown = view if view is not None else rows
+    rid = cell.get('row_id')
+    row = next((r for r in rows or [] if r['id'] == rid), None) if rid is not None else \
+        (shown[cell['row']] if shown and cell.get('row', -1) < len(shown) else None)
+    if row is None:
+        return (nu,) * 7
+    live = _is_today(day)
+    locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
+    cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META and c['id'] not in locked]
+    sait = leaders.sait_values(int(row['id'])) if live and str(row['id']).isdigit() else {}
+    body = dbc.Row([_field(c, str(row.get(c) or ''), live, sait) for c in cols], className='g-2')
+    when = '오늘 기준' if live else f'{day} 기준'
+    hint = f'{when} 명단의 이 줄을 고칩니다. 바뀐 칸만 저장합니다' + ('.' if live else ' (이 기준일 버전에만).')
+    return True, f"{row.get('성명') or ''} 고치기", hint, body, row['id'], False, None
+
+
+@callback(Output('le-modal', 'is_open', allow_duplicate=True), Output('le-error', 'children'),
+          Output('le-error', 'is_open', allow_duplicate=True), Output('ld-saved', 'children', allow_duplicate=True),
+          Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('le-save', 'n_clicks'), Input('le-cancel', 'n_clicks'),
+          State({'type': 'le-f', 'col': ALL}, 'value'), State({'type': 'le-f', 'col': ALL}, 'id'),
+          State('le-key', 'data'), State('ld-table', 'data'), State('ld-date', 'value'), State('ld-refresh', 'data'),
+          prevent_initial_call=True)
+def save_row_editor(_s, _c, values, ids, key, rows, day, r):
+    nu = no_update
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 5
+    if ctx.triggered_id == 'le-cancel':
+        return False, '', False, nu, nu
+    row = next((x for x in rows or [] if x['id'] == key), None)
+    if row is None:
+        return nu, '그 줄을 찾지 못했습니다 — 표를 다시 연 뒤 고치세요.', True, nu, nu
+    changes = {}
+    for i, v in zip(ids or [], values or []):
+        c, v = i['col'], str(v or '').strip()
+        if v != str(row.get(c) or '').strip():
+            changes[c] = v
+    if not changes:
+        return False, '', False, nu, nu
+    by = auth.current_name()
+    saved, errors = _save_cells(day, key, changes, by)
     if saved and _is_today(day):
         leader_versions.save_if_changed(by=by, note='화면에서 고침')
-    where = '' if _is_today(day) else f' ({day} 기준)'
-    if not saved:
-        return no_update, no_update
-    return f"저장했습니다{where}: {', '.join(saved)}", ((r or 0) + 1 if fresh else no_update)
+    if errors:
+        return nu, ' / '.join(errors), True, _done_message(day, [f"{row.get('성명') or ''} {c}" for c in saved], []), \
+            ((r or 0) + 1 if saved else nu)
+    return False, '', False, _done_message(day, [f"{row.get('성명') or ''} {c}" for c in saved], []), (r or 0) + 1
 
 
 @callback(Output('ld-delete', 'disabled'), Input('ld-table', 'selected_row_ids'))
