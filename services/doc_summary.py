@@ -65,12 +65,12 @@ def _twin(s, a, *cond):
     return None
 
 
-def _cached_text(s, a) -> None:
+def _cached_text(s, a, force: bool = False) -> None:
     """a 의 글자를 채운다 — 같은 내용의 파일을 읽은 적 있으면 복사, 아니면 파일에서 뽑는다."""
-    if a.text_at:
+    if a.text_at and not force:
         return
     twin = _twin(s, a, 'text_at')
-    if twin is not None:
+    if twin is not None and (twin.text or not force):
         a.text, a.text_note = twin.text, twin.text_note
     else:
         path = os.path.join(db.UPLOAD_DIR, a.file_path or '')
@@ -84,24 +84,24 @@ def _cached_text(s, a) -> None:
     a.text_at = datetime.now().replace(microsecond=0)
 
 
-def read_text(att_id: int) -> dict:
+def read_text(att_id: int, force: bool = False) -> dict:
     """{'text', 'note'} — 처음이면 파일에서 뽑아 저장한다."""
     with db.SessionLocal() as s:
         a = s.get(MailAttachment, att_id)
         if a is None:
             raise ValueError('첨부 파일을 찾을 수 없습니다.')
-        _cached_text(s, a)
+        _cached_text(s, a, force=force)
         s.commit()
         return {'text': a.text or '', 'note': a.text_note or ''}
 
 
-def read_ref_text(ref_id: int) -> dict:
+def read_ref_text(ref_id: int, force: bool = False) -> dict:
     """기존 업로드 파일도 AI 호출 없이 본문만 추출한다 (일괄 검색 색인용)."""
     with db.SessionLocal() as s:
         r = s.get(Reference, ref_id)
         if r is None or r.kind != 'file':
             raise ValueError('참고 파일을 찾을 수 없습니다.')
-        _cached_text(s, r)
+        _cached_text(s, r, force=force)
         s.commit()
         return {'text': r.text or '', 'note': r.text_note or ''}
 

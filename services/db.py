@@ -753,6 +753,21 @@ class EmbeddingPassage(Base):
     vector = Column(LargeBinary, nullable=False)
 
 
+class SearchIndexIssue(Base):
+    """자동 검색 준비 실패. 재시작·여러 웹 워커 사이에서도 사유와 재시도 상태를 유지한다."""
+    __tablename__ = 'search_index_issues'
+    __table_args__ = (UniqueConstraint('kind', 'item_id', name='uq_search_index_issue'),)
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(10), nullable=False)  # mail / ref / server
+    item_id = Column(Integer, nullable=False)
+    title = Column(String(300), default='')
+    error = Column(Text, default='')
+    attempts = Column(Integer, default=0)
+    retry_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=_now)
+
+
 class GlossaryTerm(Base):
     """사내 용어집 (services/glossary.py) — 사람이 아닌 것(조직·과제·회의·약어 등)의 대표 용어와 같은 말.
     검색할 때 같은 말로도 찾고, AI 에게 원문에 나온 용어의 뜻을 알려 주고, AI 태그를 대표 용어로 맞춘다.

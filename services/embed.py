@@ -20,6 +20,7 @@ import hashlib
 import logging
 import os
 import threading
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -350,12 +351,20 @@ def _state_file() -> str:
 def _save_state(ok: bool, error: str = '') -> None:
     """백그라운드 색인의 마지막 결과 — 여러 워커가 같은 파일을 읽어 화면에 보여 준다."""
     import json
+    path = None
     try:
-        with open(_state_file(), 'w', encoding='utf-8') as f:
-            json.dump({'at': datetime.now().strftime('%Y-%m-%d %H:%M'), 'ok': ok, 'error': error[:300]}, f,
+        os.makedirs(db.DATA_DIR, exist_ok=True)
+        fd, path = tempfile.mkstemp(prefix='.embed-state-', dir=db.DATA_DIR)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump({'at': datetime.now().strftime('%Y-%m-%d %H:%M'), 'ok': ok, 'error': error[:300],
+                       'pending_updates': sum(len(ids) for ids in _stale.values())}, f,
                       ensure_ascii=False)
+        os.replace(path, _state_file())
     except OSError:
         pass
+    finally:
+        if path and os.path.exists(path):
+            os.unlink(path)
 
 
 def last_state() -> dict:
@@ -378,7 +387,7 @@ def summary() -> dict:
     except Exception:  # noqa: BLE001 — 표시 때문에 화면이 안 뜨면 안 된다
         st = {'indexed': 0, 'total': 0}
     return {'configured': True, 'model': model_name(), **st, 'ok': last.get('ok'), 'error': last.get('error', ''),
-            'at': last.get('at', '')}
+            'at': last.get('at', ''), 'pending_updates': last.get('pending_updates', 0)}
 
 
 # ── 찾기 ──────────────────────────────────────────────────────────
@@ -513,10 +522,8 @@ _lock_holder: list = []
 
 def step(now: float | None = None) -> bool:
     """한 번 돈다 — 무언가 만들었으면 True."""
-    now = time.time() if now is None else now
-    if now - _last_scan >= SCAN_SECONDS:
-        scan(now)
-    return index_pending() > 0
+    from services import search_index
+    return search_index.step(now)
 
 
 def start() -> bool:
@@ -533,9 +540,16 @@ def start() -> bool:
     _started = True
 
     def loop():
-        time.sleep(20)  # 앱이 다 뜬 뒤
+        global _last_scan
+        from services import search_index
+        token = search_index.retry_token()
+        search_index.wait_for_retry(20, token)  # 앱이 다 뜬 뒤 (재시도 요청 시 즉시 시작)
         wait = 60
         while True:
+            latest = search_index.retry_token()
+            if latest != token:
+                token = latest
+                _last_scan, wait = 0, 60
             try:
                 did = step()
                 wait = 60
@@ -546,8 +560,9 @@ def start() -> bool:
                 _save_state(False, str(e))
             except Exception:  # noqa: BLE001 — 백그라운드가 죽지 않게
                 log.exception('의미 검색 색인 오류')
+                _save_state(False, '검색 자료 준비 중 오류가 발생했습니다. 잠시 후 자동으로 다시 시도합니다.')
                 did = False
-            time.sleep(1 if did else wait)
+            search_index.wait_for_retry(1 if did else wait, token)
 
     threading.Thread(target=loop, name='embed-worker', daemon=True).start()
     _lock_holder.append(lock)

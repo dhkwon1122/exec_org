@@ -15,34 +15,19 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import func, select  # noqa: E402
-from services import db, doc_summary, embed  # noqa: E402
-from services.db import MailAttachment, Reference  # noqa: E402
+from services import db, embed, search_index  # noqa: E402
 
 
 def prepare_files(kinds) -> dict:
     """아직 읽지 않은 저장 파일을 AI 호출 없이 읽는다. 실패한 파일은 이유를 DB 에 남긴다."""
     counts = {'read': 0, 'without_text': 0}
-    for kind, model, reader in (('mail', MailAttachment, doc_summary.read_text),
-                                ('ref', Reference, doc_summary.read_ref_text)):
-        if kind not in kinds:
-            continue
-        cursor = 0
-        while True:
-            with db.SessionLocal() as s:
-                q = select(model.id).where(model.id > cursor, model.text_at.is_(None),
-                                           func.coalesce(model.text, '') == '')
-                if kind == 'ref':
-                    q = q.where(Reference.kind == 'file')
-                ids = list(s.scalars(q.order_by(model.id).limit(100)))
-            if not ids:
-                break
-            for item_id in ids:
-                result = reader(item_id)
-                counts['read'] += 1
-                counts['without_text'] += not bool(result['text'])
-            cursor = ids[-1]
-            print(f"본문 추출 {counts['read']}개 (본문 없음 {counts['without_text']}개)", flush=True)
+    while True:
+        batch = search_index.prepare_texts(limit=20, kinds=kinds)
+        if not batch['read']:
+            break
+        for key in counts:
+            counts[key] += batch[key]
+        print(f"본문 추출 {counts['read']}개 (본문 없음 {counts['without_text']}개)", flush=True)
     return counts
 
 
