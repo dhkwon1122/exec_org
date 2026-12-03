@@ -391,3 +391,25 @@ def test_demote_only_manual_promotion():
     execu = store.create_person('김임원', source_id='E777')
     with pytest.raises(ValueError, match='직접 임원으로 올린'):
         store.demote_to_leader(execu['id'])
+
+
+def test_deleted_executive_is_not_proposed_again_and_trends_go_to_trash():
+    from services import records
+    people_sync.sync_people()
+    kim = next(p for p in store.list_people() if p['name'] == '김영수')
+    h = store.add_history(None, '김영수 동향', '동향', person_ids=[kim['id']])
+    assert store.orphan_trend_count(kim['id']) == 1
+    with pytest.raises(ValueError, match='동향 1건'):
+        store.delete_person(kim['id'])  # 확인 없이 지우면 막는다
+    store.delete_person(kim['id'], trash_orphans=True, by='나')
+    assert store.get_person(kim['id']) is None and store.get_history(h['id']) is None  # 동향은 휴지통으로
+    assert any(t['id'] == h['id'] for t in records.list_trash(kind='history'))
+    plan = people_sync.plan_sync()
+    assert not any(i.get('source_id') == 'E001' for i in plan['items'])  # 다시 추가하자고 하지 않음
+    # 같은 사번으로 직접 다시 넣으면 제외가 풀린다
+    again = store.create_person('김영수', source_id='E001')
+    store.delete_person(again['id'])
+    store.create_person('김영수', source_id='E001')
+    from services.db import ExecExclusion
+    with db.SessionLocal() as s:
+        assert s.get(ExecExclusion, 'E001') is None

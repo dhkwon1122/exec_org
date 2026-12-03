@@ -1512,6 +1512,11 @@ def create_person(name: str, position: str = '', org: str = '', aliases: list[st
                    aliases=_join_keywords(aliases), note=note or '', role=role or '',
                    assignment=(assignment or '').strip(), source_id=source_id)
         s.add(p)
+        if source_id and (role or '') != 'leader':  # 지웠던 임원을 같은 사번으로 다시 넣으면 제외를 푼다
+            from services.db import ExecExclusion
+            x = s.get(ExecExclusion, source_id)
+            if x is not None:
+                s.delete(x)
         s.commit()
         return _person_dict(p)
 
@@ -1592,21 +1597,41 @@ def get_person(person_id: int) -> dict | None:
         return _person_dict(p) if p else None
 
 
-def delete_person(person_id: int) -> None:
-    """이 임원에게만 연결된(업무도 없는) 동향이 있으면 지우지 않는다 — 기록이 어디에도 안 보이게 되므로.
-    더 추적하지 않을 임원은 '추적 중지'(active=False)를 쓴다."""
+def _orphan_trends(person_id: int) -> list[tuple[int, bool]]:
+    """이 사람에게만 연결되고 업무도 없는 동향 [(id, 휴지통에 있음)] — 사람을 지우면 어디에도 안 보이게 되는 기록.
+    휴지통에 있는 것도 센다 (되살렸을 때 이 사람과의 연결이 없어지므로)."""
+    with db.SessionLocal(info={'include_deleted': True}) as s:
+        mine = select(HistoryPerson.history_id).where(HistoryPerson.person_id == person_id)
+        others = select(HistoryPerson.history_id).where(HistoryPerson.person_id != person_id)
+        return [(i, d is not None) for i, d in s.execute(select(HistoryEntry.id, HistoryEntry.deleted_at).where(
+            HistoryEntry.id.in_(mine), HistoryEntry.task_id.is_(None), HistoryEntry.id.notin_(others)))]
+
+
+def orphan_trend_count(person_id: int) -> int:
+    """이 사람에게만 연결된 동향 수 (휴지통에 있는 것 포함) — 0 이 아니면 지울 때 확인한다."""
+    return len(_orphan_trends(person_id))
+
+
+def delete_person(person_id: int, trash_orphans: bool = False, by: str = '') -> None:
+    """사람을 지운다. 이 사람에게만 연결된(업무도 없는) 동향이 있으면 — trash_orphans=False 면 지우지 않고(기록이
+    어디에도 안 보이게 되므로), True 면 그 동향을 휴지통으로 보낸 뒤 지운다(휴지통에서 되살릴 수 있음).
+    People in SAIT 사번이 있는 임원은 다음 임원 불러오기에서 다시 추가하자고 하지 않게 사번을 남긴다."""
+    from services import records
+    from services.db import ExecExclusion
+    orphans = _orphan_trends(person_id)
+    if orphans and not trash_orphans:
+        raise ValueError(f'이 임원에게만 연결된 동향 {len(orphans)}건이 있어 삭제할 수 없습니다. '
+                         '"추적 중지"를 쓰거나 동향을 먼저 정리하세요.')
+    for hid, trashed in orphans:  # 살아 있는 동향은 휴지통으로 (이미 휴지통에 있는 것은 그대로)
+        if not trashed:
+            records.trash_history(hid, by)
     with db.SessionLocal() as s:
         s.info['include_deleted'] = True  # 휴지통 동향의 연결도 보존한다.
         p = s.get(Person, person_id)
         if p is None:
             return
-        mine = select(HistoryPerson.history_id).where(HistoryPerson.person_id == person_id)
-        others = select(HistoryPerson.history_id).where(HistoryPerson.person_id != person_id)
-        orphan = s.scalar(select(func.count()).select_from(HistoryEntry).where(
-            HistoryEntry.id.in_(mine), HistoryEntry.task_id.is_(None), HistoryEntry.id.notin_(others)))
-        if orphan:
-            raise ValueError(f'이 임원에게만 연결된 동향 {orphan}건이 있어 삭제할 수 없습니다. '
-                             '"추적 중지"를 쓰거나 동향을 먼저 정리하세요.')
+        if p.role != 'leader' and p.source_id and s.get(ExecExclusion, p.source_id) is None:
+            s.add(ExecExclusion(source_id=p.source_id, name=p.name, excluded_by=by or ''))
         for link in s.scalars(select(HistoryPerson).where(HistoryPerson.person_id == person_id)):
             s.delete(link)
         s.delete(p)
