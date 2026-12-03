@@ -455,7 +455,7 @@ def _run(keys=None, apply: bool = True) -> dict:
     now = datetime.now().replace(microsecond=0)
     items: list[dict] = []
     added, updated, former, skipped_exec = [], [], [], []
-    from services.leaders import FROM_DB, STATUS_COLUMNS, _loads
+    from services.leaders import STATUS_COLUMNS, _loads
     with db.SessionLocal() as s:
         by_sid = {p.source_id: p for p in s.scalars(select(Person)) if p.source_id}
         excluded = set(s.scalars(select(LeaderExclusion.source_id)))
@@ -507,7 +507,7 @@ def _run(keys=None, apply: bool = True) -> dict:
             if st is not None and p.id is not None:  # 현황 칸 — 화면에서 고친 칸은 고친 값이 보이므로 빼고
                 old, manual_cols = _loads(p.leader_info), _loads(p.leader_manual)
                 diff = [(c, str(old.get(c) or ''), str(st.get(c) or '')) for c in STATUS_COLUMNS
-                        if c not in ('사원번호', '성명') and (c in FROM_DB or c not in manual_cols)
+                        if c not in ('사원번호', '성명') and c not in manual_cols
                         and str(old.get(c) or '') != str(st.get(c) or '')]
                 if diff or not p.leader_info or old != st:  # 정렬 열쇠처럼 안 보이는 값만 바뀌어도 (묻지 않고)
                     pending.setdefault(sid, []).extend(diff)

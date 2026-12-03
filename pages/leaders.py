@@ -37,7 +37,8 @@ def layout(**_):
                               options=[{'label': v, 'value': k} for k, v in leaders.EXTRA_SHEETS.items()]),
                 html.Div(id='lx-file', className='small'),
                 html.Div('표에서 고친 칸(과제구분 등)을 고쳐 "엑셀 업로드"로 다시 올릴 수도 있습니다 '
-                         '(Platform·그룹·부서명·부서원 수·보직 수행기간은 자동으로 채우는 칸이라 올리지 않음).', className='small text-muted mt-2'),
+                         '(Platform·그룹·부서명·부서원 수는 People in SAIT 값이라 기본은 올리지 않고, 매칭에서 고르면 고칩니다. '
+                         '보직 수행기간은 계산하는 칸).', className='small text-muted mt-2'),
             ]),
             dbc.ModalFooter([
                 dbc.Button('닫기', id='lx-close', color='secondary', outline=True, className='me-auto'),
@@ -163,7 +164,7 @@ def layout(**_):
         dash_table.DataTable(
             id='ld-table', data=[], row_selectable='multi', selected_row_ids=[], page_action='none', editable=True,
             sort_action='native', filter_action='native', markdown_options={'link_target': '_self'},
-            columns=[{'id': c, 'name': c, **({'editable': False} if c in leaders.FROM_DB else {})}
+            columns=[{'id': c, 'name': c, **({'editable': False} if c in leaders.COMPUTED else {})}
                      for c in leaders.STATUS_COLUMNS]
             + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}],
             fixed_rows={'headers': True},
@@ -174,12 +175,17 @@ def layout(**_):
                                     for c in ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', 'CL')],
             style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)', 'whiteSpace': 'normal'},
             style_data_conditional=[{'if': {'filter_query': '{former} = 1'}, 'color': '#9aa0a6'}]
-            + [{'if': {'column_id': c}, 'backgroundColor': 'var(--bs-tertiary-bg)'} for c in leaders.FROM_DB],
+            + [{'if': {'column_id': c}, 'backgroundColor': 'var(--bs-tertiary-bg)'} for c in leaders.FROM_DB]
+            # People in SAIT 값을 고친 칸 — 노랗게 (비우면 SAIT 값으로 돌아감)
+            + [{'if': {'filter_query': f'{{ov}} contains "|{c}|"', 'column_id': c},
+                'backgroundColor': 'rgba(255,193,7,.25)'} for c in leaders.FROM_DB],
             css=[{'selector': '.dash-cell-value p', 'rule': 'margin: 0'}],
         ),
         html.Div(['칸을 누르고 고친 뒤 Enter — 바로 저장됩니다. 과제구분처럼 불러올 수 없는 칸을 채우세요. ',
-                  'Platform·그룹·부서명·부서원 수(회색)는 사번으로 People in SAIT 에서 읽고, 보직 수행기간은 보직 수행시작일로 '
-                  '계산하는 칸이라 고치지 않습니다. 보직 수행시작일은 2023.3.1 · 20230301 처럼 넣어도 2023-03-01 로 맞춥니다. ',
+                  'Platform·그룹·부서명·부서원 수(회색)는 사번으로 People in SAIT 에서 읽는 칸인데, 틀리면 고칠 수 있습니다 — '
+                  '고친 칸은 노랗게 보이고 다시 불러와도 고친 값이 앞서며, 칸을 비우면 SAIT 값으로 돌아갑니다. '
+                  '보직 수행기간은 보직 수행시작일로 계산하는 칸이라 고치지 않습니다. '
+                  '보직 수행시작일은 2023.3.1 · 20230301 처럼 넣어도 2023-03-01 로 맞춥니다. ',
                   '"상세"는 기록·경력·평가·리더십진단 화면. 표 머리 아래 칸에 글자를 넣으면 그 칸으로 거릅니다 (예: 직책구분에 보직장).'],
                  className='small text-muted mt-2'),
         html.Div(id='ld-saved', className='small text-success'),
@@ -188,7 +194,9 @@ def layout(**_):
 
 def _row(r: dict, cols: list[str]) -> dict:
     link = f"[{'지난 리더' if r['former'] else '열기'}](/people/{r['id']})"
-    return {**{c: r.get(c, '') for c in cols}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0}
+    ov = '|' + '|'.join(c for c in r.get('edited') or [] if c in leaders.FROM_DB) + '|'  # SAIT 값을 고친 칸
+    return {**{c: r.get(c, '') for c in cols}, _LINK: link, 'id': r['id'], 'former': 1 if r['former'] else 0,
+            'ov': ov}
 
 
 def _is_today(day: str | None) -> bool:
@@ -196,8 +204,8 @@ def _is_today(day: str | None) -> bool:
 
 
 def _columns(live: bool, cols: list[str]) -> list[dict]:
-    """보이는 칸 — 오늘 기준(실시간)에서는 사번으로 읽는 칸을 잠그고, 지난·앞 기준일 버전에서는 계산 칸(보직 수행기간)만 잠근다."""
-    locked = leaders.FROM_DB if live else leader_versions.SKIP_COMPARE
+    """보이는 칸 — 계산하는 칸(보직 수행기간)만 잠근다. People in SAIT 에서 읽는 칸도 고칠 수 있다."""
+    locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
     return [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in cols] \
         + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}]
 
@@ -360,7 +368,7 @@ def save_edit(_ts, rows, prev, day, r):
         old = before.get(r_['id'])
         if old is None:
             continue
-        for c in [k for k in r_ if k not in (_LINK, 'id', 'former')]:
+        for c in [k for k in r_ if k not in (_LINK, 'id', 'former', 'ov')]:
             if (r_.get(c) or '') != (old.get(c) or ''):
                 if _is_today(day):
                     leaders.save_status(r_['id'], c, r_.get(c) or '')
