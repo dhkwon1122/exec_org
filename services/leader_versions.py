@@ -150,6 +150,25 @@ def set_columns(day: str, columns: list[str], by: str = '') -> list[str]:
     return cols
 
 
+def rename_in_versions(old: str, new: str) -> None:
+    """더한 칸 이름 바꾸기 — 모든 기준일 버전의 줄 값과 칸 목록을 새 이름으로."""
+    with db.SessionLocal() as s:
+        for v in s.scalars(select(LeaderSnapshot)):
+            rows = json.loads(v.rows or '[]')
+            hit = False
+            for r in rows:
+                if old in r:
+                    r[new] = r.pop(old)
+                    hit = True
+            cols = _cols_of(v)
+            if old in cols:
+                v.columns = json.dumps([new if c == old else c for c in cols], ensure_ascii=False)
+                hit = True
+            if hit:
+                v.rows = json.dumps(rows, ensure_ascii=False)
+        s.commit()
+
+
 def known_columns() -> list[str]:
     """지금까지 쓴 더한 칸 이름 — 오늘 기준 칸과 모든 버전 (칸 고르기에서 다시 고를 수 있게)."""
     names = list(leaders.custom_columns())
@@ -207,7 +226,7 @@ def read_upload(table: dict) -> dict:
     → {'rows', 'columns', 'matched', 'unmatched': [이름], 'ambiguous': [이름], 'skipped': 빈 줄 수}"""
     from services import store
     from services.db import Person
-    headers = [str(h or '').strip() for h in table.get('headers') or []]
+    headers = [leaders.column_of(h) for h in table.get('headers') or []]  # 바꾼 칸 이름으로 올려도 그 칸
     if '성명' not in headers and '사원번호' not in headers:
         raise ValueError('엑셀 첫 줄(제목)에 "성명" 이나 "사원번호" 칸이 있어야 합니다.')
     with db.SessionLocal() as s:
@@ -423,7 +442,7 @@ def export_xlsx(version: dict) -> bytes:
     ws = wb.active
     ws.title = f"리더급 현황 {version['valid_date']}"[:31]
     cols = version.get('columns') or leaders.STATUS_COLUMNS  # 그 기준일에 보이던 칸
-    ws.append(cols)
+    ws.append([leaders.label(c) for c in cols])
     for cell in ws[1]:
         cell.font = Font(bold=True)
         cell.fill = PatternFill('solid', fgColor='E8EEF7')

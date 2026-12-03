@@ -80,23 +80,98 @@ def reset_order() -> None:
     set_live_order([])
 
 
-def live_columns() -> list[str]:
-    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부)."""
+def _read_cfg() -> dict:
     try:
         with open(_columns_path(), encoding='utf-8') as f:
-            cols = json.load(f).get('columns')
-        return clean_columns(cols) if cols else list(STATUS_COLUMNS)
-    except (OSError, ValueError, AttributeError):
-        return list(STATUS_COLUMNS)
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_cfg(cfg: dict) -> None:
+    import os
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(_columns_path(), 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False)
+
+
+def live_columns() -> list[str]:
+    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부)."""
+    cols = _read_cfg().get('columns')
+    return clean_columns(cols) if isinstance(cols, list) and cols else list(STATUS_COLUMNS)
 
 
 def set_live_columns(cols) -> list[str]:
-    import os
     cols = clean_columns(cols)
-    os.makedirs(db.DATA_DIR, exist_ok=True)
-    with open(_columns_path(), 'w', encoding='utf-8') as f:
-        json.dump({'columns': cols}, f, ensure_ascii=False)
+    cfg = _read_cfg()
+    cfg['columns'] = cols
+    _write_cfg(cfg)
     return cols
+
+
+# ── 칸 이름 — 기본 칸은 보이는 이름만 바꾸고(속은 그대로), 더한 칸은 이름 자체를 바꾼다 ──────────
+
+def labels() -> dict[str, str]:
+    """기본 칸의 보이는 이름 {원래 이름: 바꾼 이름}."""
+    v = _read_cfg().get('labels')
+    return {k: str(x) for k, x in v.items() if k in STATUS_COLUMNS and x} if isinstance(v, dict) else {}
+
+
+def label(column: str) -> str:
+    return labels().get(column, column)
+
+
+def column_of(name: str) -> str:
+    """보이는 이름(또는 원래 이름) → 칸 열쇠 — 엑셀 머리글을 읽을 때."""
+    name = str(name or '').strip()
+    back = {v: k for k, v in labels().items()}
+    return back.get(name, name)
+
+
+def rename_column(old: str, new: str) -> str:
+    """칸 이름 바꾸기 → 바뀐 칸 열쇠. 기본 칸은 보이는 이름만(원래 이름으로 되돌리면 지움), 더한 칸은 오늘 값·모든
+    기준일 버전의 값과 칸 목록까지 새 이름으로 옮긴다."""
+    old, new = str(old or '').strip(), str(new or '').strip()[:40]
+    if not old or not new:
+        raise ValueError('바꿀 칸과 새 이름을 적으세요.')
+    if new in _META or new.startswith('_') or new == '상세':
+        raise ValueError(f'"{new}" 은(는) 칸 이름으로 쓸 수 없습니다.')
+    taken = set(STATUS_COLUMNS) | set(labels().values()) | set(_all_custom())
+    if old in STATUS_COLUMNS:
+        if new != old and new != label(old) and new in taken:
+            raise ValueError(f'"{new}" 칸이 이미 있습니다.')
+        cfg = _read_cfg()
+        lab = dict(labels())
+        if new == old:
+            lab.pop(old, None)
+        else:
+            lab[old] = new
+        cfg['labels'] = lab
+        _write_cfg(cfg)
+        return old
+    if old not in _all_custom():
+        raise ValueError(f'"{old}" 칸을 찾을 수 없습니다.')
+    if new == old:
+        return old
+    if new in taken:
+        raise ValueError(f'"{new}" 칸이 이미 있습니다 — 다른 이름을 쓰세요.')
+    with db.SessionLocal() as s:  # 오늘 값 (사람마다 고친 값)
+        for p in s.scalars(select(Person).where(Person.leader_manual != '')):
+            m = _loads(p.leader_manual)
+            if old in m:
+                m[new] = m.pop(old)
+                p.leader_manual = json.dumps(m, ensure_ascii=False)
+        s.commit()
+    set_live_columns([new if c == old else c for c in live_columns()])
+    from services import leader_versions
+    leader_versions.rename_in_versions(old, new)
+    return new
+
+
+def _all_custom() -> list[str]:
+    from services import leader_versions
+    return leader_versions.known_columns()
 
 
 def custom_columns(cols=None) -> list[str]:
@@ -468,7 +543,7 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     lead = _latest_leadership(ids) if 'lead' in options else {}
     extra = [col for k, (_, cols) in EXTRA_COLUMNS.items() if k in options for col in cols]
     shown = live_columns()  # 화면에서 고른 칸 그대로
-    header = shown + [h for h, _ in extra] + (['상태'] if include_former else [])
+    header = [label(c) for c in shown] + [h for h, _ in extra] + (['상태'] if include_former else [])
 
     def extra_value(r, key):
         if key == '_eval':

@@ -215,7 +215,8 @@ def target_label(t: str) -> str:
     if p[0] == 'field':
         return PERSON_FIELDS.get(p[1], p[1])
     if p[0] == 'status':
-        return f'리더급 현황 · {p[1]}'
+        from services.leaders import label
+        return f'리더급 현황 · {label(p[1])}'
     if p[0] == 'eval':
         return f'평가 · {p[2]} {p[1]}'
     if p[0] == 'attr':
@@ -261,9 +262,9 @@ def _status_columns() -> list[str]:
 def rule_match(header: str, attrs: list[str], role: str = 'exec') -> str | None:
     n = _norm(header)
     if role == 'leader':  # 리더급 현황 칸 이름 그대로면 그 칸 (사원번호·성명은 사람 찾기, 계산하는 칸은 무시)
-        from services.leaders import FROM_DB
+        from services.leaders import FROM_DB, label
         for c in _status_columns():
-            if n == _norm(c):
+            if n in (_norm(c), _norm(label(c))):  # 원래 이름이나 화면에서 바꾼 이름
                 return {'사원번호': 'key:source_id', '성명': 'key:name'}.get(c, 'ignore' if c in FROM_DB else f'status:{c}')
     for target, words in SYNONYMS.items():
         if n in {_norm(w) for w in words}:

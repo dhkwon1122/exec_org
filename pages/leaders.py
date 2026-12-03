@@ -67,7 +67,7 @@ def layout(**_):
                 html.Div(id='lc-head', className='small mb-2'),
                 html.Div('기본 칸', className='fw-semibold small mb-1'),
                 dbc.Checklist(id='lc-base', options=[{'label': c, 'value': c} for c in leaders.STATUS_COLUMNS],
-                              value=[], inline=True, className='small ms-2 mb-3'),
+                              value=[], inline=True, className='small ms-2 mb-3'),  # 보이는 이름은 열 때 다시
                 html.Div('더한 칸', className='fw-semibold small mb-1'),
                 dbc.Checklist(id='lc-custom', options=[], value=[], inline=True, className='small ms-2 mb-2'),
                 dbc.InputGroup([
@@ -76,6 +76,15 @@ def layout(**_):
                 ], size='sm', className='mb-2'),
                 html.Div('체크를 풀면 표에서 숨기기만 합니다 — 적어 둔 값은 남아 다시 체크하면 그대로 보입니다. '
                          '더한 칸은 표에서 바로 적을 수 있고, 엑셀 내보내기에도 같은 칸이 나갑니다.', className='small text-muted'),
+                html.Hr(className='my-2'),
+                html.Div('칸 이름 바꾸기', className='fw-semibold small mb-1'),
+                dbc.InputGroup([
+                    dbc.Select(id='lc-ren-col', options=[], placeholder='바꿀 칸', style={'maxWidth': '200px'}),
+                    dbc.Input(id='lc-ren-new', placeholder='새 이름'),
+                    dbc.Button('이름 바꾸기', id='lc-ren-go', color='secondary', outline=True),
+                ], size='sm', className='mb-1'),
+                html.Div('기본 칸은 보이는 이름만 바뀝니다 (원래 이름을 적으면 되돌림 — 엑셀은 두 이름 다 알아봄). 더한 칸은 오늘 값과 '
+                         '모든 기준일 버전의 값까지 새 이름으로 옮깁니다. 모든 기준일에 함께 적용됩니다.', className='small text-muted'),
                 dbc.Alert(id='lc-error', color='warning', is_open=False, className='small py-1 mt-2 mb-0'),
             ]),
             dbc.ModalFooter([dbc.Button('취소', id='lc-cancel', color='secondary', outline=True),
@@ -249,7 +258,7 @@ def _columns(live: bool, cols: list[str]) -> list[dict]:
     """보이는 칸 — 계산하는 칸(보직 수행기간)만 잠근다. People in SAIT 에서 읽는 칸도 고칠 수 있다."""
     locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
     return [{'id': _EDIT, 'name': '', 'editable': False}] \
-        + [{'id': c, 'name': c, **({'editable': False} if c in locked else {})} for c in cols] \
+        + [{'id': c, 'name': leaders.label(c), **({'editable': False} if c in locked else {})} for c in cols] \
         + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}]
 
 
@@ -856,3 +865,41 @@ def pick_columns(_o, _c, _s, _a, day, base, opts, custom, new, r):
 
 change_review.register('ld-up-cells')
 change_review.register('lp-cells')
+
+
+@callback(Output('lc-ren-col', 'options'), Output('lc-base', 'options'), Input('lc-modal', 'is_open'),
+          Input('ld-refresh', 'data'))
+def rename_choices(is_open, _):
+    """이름을 바꿀 수 있는 칸 — 기본 칸(보이는 이름)과 지금까지 더한 칸."""
+    if not is_open:
+        return no_update, no_update
+    def lab(c):
+        name = leaders.label(c)
+        return name if name == c else f'{name} (원래 {c})'
+    opts = [{'label': lab(c), 'value': c} for c in leaders.STATUS_COLUMNS] + \
+        [{'label': f'{c} (더한 칸)', 'value': c} for c in leader_versions.known_columns()]
+    return opts, [{'label': lab(c), 'value': c} for c in leaders.STATUS_COLUMNS]
+
+
+@callback(Output('lc-error', 'children', allow_duplicate=True), Output('lc-error', 'is_open', allow_duplicate=True),
+          Output('ld-refresh', 'data', allow_duplicate=True), Output('lc-ren-new', 'value'),
+          Output('lc-error', 'color'),
+          Output('lc-custom', 'options', allow_duplicate=True), Output('lc-custom', 'value', allow_duplicate=True),
+          Input('lc-ren-go', 'n_clicks'), State('lc-ren-col', 'value'), State('lc-ren-new', 'value'),
+          State('lc-custom', 'options'), State('lc-custom', 'value'), State('ld-refresh', 'data'),
+          prevent_initial_call=True)
+def rename(n, col, new, opts, picked, r):
+    """칸 이름 바꾸기 — 바로 저장한다 (칸 고르기 '적용'과 따로)."""
+    nu = no_update
+    if not n:
+        return (nu,) * 7
+    try:
+        key = leaders.rename_column(col or '', new or '')
+    except ValueError as e:
+        return str(e), True, nu, nu, 'warning', nu, nu
+    if col in leaders.STATUS_COLUMNS:
+        return f"'{col}' 칸을 '{leaders.label(col)}'(으)로 보이게 했습니다.", True, (r or 0) + 1, '', 'success', nu, nu
+    opts = [{'label': key if o['value'] == col else o['label'], 'value': key if o['value'] == col else o['value']}
+            for o in opts or []]
+    picked = [key if v == col else v for v in picked or []]
+    return f"'{col}' 칸 이름을 '{key}'(으)로 바꿨습니다 (값도 옮김).", True, (r or 0) + 1, '', 'success', opts, picked
