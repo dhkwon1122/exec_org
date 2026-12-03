@@ -2,6 +2,7 @@
 표 칸은 services/leaders.py STATUS_COLUMNS. 칸을 고치면 저장되고 불러오기를 다시 해도 유지된다(과제구분 등).
 '상세'를 누르면 임원과 같은 화면(/people/<id>)에서 기록·경력·평가·리더십진단을 본다.
 엑셀 내보내기는 늘 전체 명단 — 화면의 칸이 기본, 칸·시트를 골라 더해 내려받거나 메일에 첨부한다."""
+import logging
 from datetime import date
 
 import dash
@@ -897,6 +898,9 @@ def rename(n, col, new, opts, picked, r):
         key = leaders.rename_column(col or '', new or '')
     except ValueError as e:
         return str(e), True, nu, nu, 'warning', nu, nu
+    except Exception as e:  # noqa: BLE001 — 멈춘 것처럼 보이지 않게 까닭을 보여 준다
+        logging.getLogger(__name__).exception('칸 이름 바꾸기 실패 %s → %s', col, new)
+        return f'칸 이름을 바꾸지 못했습니다: {type(e).__name__}: {str(e)[:200]}', True, nu, nu, 'danger', nu, nu
     if col in leaders.STATUS_COLUMNS:
         return f"'{col}' 칸을 '{leaders.label(col)}'(으)로 보이게 했습니다.", True, (r or 0) + 1, '', 'success', nu, nu
     opts = [{'label': key if o['value'] == col else o['label'], 'value': key if o['value'] == col else o['value']}
