@@ -6,6 +6,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback, ctx, dcc, html, no_update
 
+from components import change_review
 from services import auth, excel_import, llm
 
 log = logging.getLogger(__name__)
@@ -71,6 +72,8 @@ def build(role: str):
             ]),
         ]),
         dcc.Loading(html.Div(id='imp-result', className='mt-3'), type='dot'),
+        change_review.editor('imp-cells', hint='미리보기로 찾은 바뀌는 값입니다. 체크한 것만 반영하고, 체크를 풀면 그 칸은 지금 값 그대로 '
+                                               '둡니다 (새 사람 줄의 체크를 풀면 그 사람은 추가하지 않습니다). 머리 아래 칸에 글자를 넣으면 거릅니다.'),
     ])
 
 
@@ -154,25 +157,36 @@ def _summary(r: dict, applied: bool, role: str = 'exec'):
 
 
 @callback(Output('imp-result', 'children', allow_duplicate=True), Output('imp-apply', 'disabled', allow_duplicate=True),
+          *change_review.outputs('imp-cells'),
           Input('imp-preview', 'n_clicks'), Input('imp-apply', 'n_clicks'),
           State('imp-table', 'data'), State({'type': 'imp-target', 'index': ALL}, 'value'),
           State({'type': 'imp-use', 'index': ALL}, 'value'), State('imp-create', 'value'), State('imp-role', 'data'),
+          State('imp-cells', 'data'), State('imp-cells', 'selected_row_ids'),
           prevent_initial_call=True)
-def preview_or_apply(_p, _a, table, targets, use, create, role='exec'):
+def preview_or_apply(_p, _a, table, targets, use, create, role='exec', cells=None, picked=None):
+    """미리보기 → 바뀌는 값 하나하나를 표로 (체크를 풀면 반영에서 뺌) → 반영."""
     role = role or 'exec'
+    nu = no_update
     if not table or ctx.triggered_id not in ('imp-preview', 'imp-apply') or not ctx.triggered[0]['value']:
-        return no_update, no_update
+        return (nu,) * 7
     apply = ctx.triggered_id == 'imp-apply'
     final = excel_import.exclude_columns(targets, use)
+    skip = change_review.skipped(cells, picked) if apply else set()
     try:
-        r = excel_import.run(table, final, create_missing=bool(create), apply=apply, by=auth.current_name(), role=role)
+        r = excel_import.run(table, final, create_missing=bool(create), apply=apply, by=auth.current_name(), role=role,
+                             skip=skip)
     except excel_import.ImportError_ as e:
-        return dbc.Alert(str(e), color='danger'), True
+        return dbc.Alert(str(e), color='danger'), True, *change_review.CLEAR
     skipped = [h for h, t, u in zip(table['headers'], targets, use) if not u and t != 'ignore']
     out = _summary(r, apply, role)
     if skipped:
         out.children.insert(1, html.Div('올리지 않은 열: ' + ', '.join(skipped), className='small text-muted'))
-    return out, apply  # 반영 뒤에는 다시 미리보기해야 반영 가능
+    if apply:
+        if skip:
+            out.children.insert(1, html.Div(f'체크를 풀어 반영하지 않은 값 {len(skip)}건은 그대로 두었습니다.',
+                                            className='small text-muted'))
+        return out, True, *change_review.CLEAR  # 반영 뒤에는 다시 미리보기해야 반영 가능
+    return out, False, *change_review.show(r['cells'])
 
 
 @callback(Output('imp-apply', 'disabled', allow_duplicate=True),
@@ -205,3 +219,6 @@ def bulk_select(_a, _n, _x, _e, use, targets):
 @callback(Output('imp-use-count', 'children'), Input({'type': 'imp-use', 'index': ALL}, 'value'))
 def count_used(use):
     return f'{sum(bool(u) for u in use)} / {len(use)}열 올림' if use else ''
+
+
+change_review.register('imp-cells')

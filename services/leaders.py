@@ -48,6 +48,38 @@ def clean_columns(cols) -> list[str]:
     return out
 
 
+_ORDER_FILE = 'leader_order.json'
+
+
+def live_order() -> list[int]:
+    """오늘 기준 명단에서 사람이 정한 줄 순서 (사람 id). 없으면 [] — 조직 편제 순."""
+    import os
+    try:
+        with open(os.path.join(db.DATA_DIR, _ORDER_FILE), encoding='utf-8') as f:
+            return [int(x) for x in json.load(f).get('order') or []]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def set_live_order(ids: list[int]) -> None:
+    import os
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(os.path.join(db.DATA_DIR, _ORDER_FILE), 'w', encoding='utf-8') as f:
+        json.dump({'order': [int(i) for i in ids]}, f)
+
+
+def move(person_ids, up: bool) -> None:
+    """오늘 기준 명단에서 고른 사람을 한 칸 위/아래로 — 지금 보이는 순서 전체를 기억한다(새로 들어온 사람은 맨 아래)."""
+    from services.leader_versions import move_keys
+    keys = [str(r['id']) for r in list_status(include_former=True)]
+    set_live_order([int(k) for k in move_keys(keys, person_ids, up)])
+
+
+def reset_order() -> None:
+    """사람이 정한 순서를 지우고 조직 편제 순으로."""
+    set_live_order([])
+
+
 def live_columns() -> list[str]:
     """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부)."""
     try:
@@ -149,7 +181,11 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
         order = r['_order']
         group = 0 if order else (-1 if r['직책구분'] == '임원/Master' else 1)
         return (r['former'], group, order, r['보직장'] != 'O', KIND_ORDER.get(r['직책구분'], 9), r['성명'])
-    return sorted(out, key=key)
+    out = sorted(out, key=key)
+    pos = {pid: i for i, pid in enumerate(live_order())}
+    if pos:  # 사람이 정한 순서가 있으면 그대로, 그 뒤에 새로 들어온 사람(편제 순)
+        out = sorted(out, key=lambda r: (r['former'], r['id'] not in pos, pos.get(r['id'], 0)))
+    return out
 
 
 def save_status(person_id: int, column: str, value: str) -> None:

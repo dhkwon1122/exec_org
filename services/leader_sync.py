@@ -523,17 +523,29 @@ def _run(keys=None, apply: bool = True) -> dict:
                     setattr(p, k, v)
                 continue
             note = ' (임원)' if p.role != 'leader' else ''
-            items.append({'key': f'set:{sid}', 'kind': 'set', 'label': _diff_label(p.name, visible, note)})
-            if chosen(f'set:{sid}'):
-                for k, v in fields.items():
+            from components.change_review import kind_of
+            # 바뀌는 값 하나하나 — 'cell:<사번>:<항목>' 을 골라 그 값만 반영할 수 있다 (components/change_review.py)
+            cells = [{'key': f'cell:{sid}:{lab}', 'kind': kind_of(o, n), 'name': p.name + note, 'column': lab,
+                      'old': o, 'new': n} for lab, o, n in visible]
+            items.append({'key': f'set:{sid}', 'kind': 'set', 'label': _diff_label(p.name, visible, note),
+                          'cells': cells})
+            labels = {lab for lab, _, _ in visible}
+            picked = labels if chosen(f'set:{sid}') else {lab for lab in labels if chosen(f'cell:{sid}:{lab}')}
+            new_info = json.loads(fields['leader_info']) if 'leader_info' in fields else None
+            for k, v in fields.items():  # 사람 칸 (이름·직급·조직·상태 등) — 고른 것만
+                if k == 'leader_info':
+                    continue
+                lab = '상태' if k == 'hr_state' else _FIELD_LABELS.get(k, k)
+                if lab in picked or lab not in labels:
                     setattr(p, k, v)
+            if new_info is not None:  # 현황 칸 — 고른 칸과 안 보이는 값(정렬 열쇠 등)만 새 값으로, 나머지는 그대로
+                info = _loads(p.leader_info)
+                info.update({k: v for k, v in new_info.items()
+                             if k.startswith('_') or k in picked or k not in labels})
+                p.leader_info = json.dumps(info, ensure_ascii=False)
+            if picked:
                 p.synced_at = now
                 updated.append(p.name)
-            elif 'leader_info' in fields:  # 고르지 않아도 정렬 열쇠(안 보이는 값)는 새로
-                info = _loads(p.leader_info)
-                new = json.loads(fields['leader_info'])
-                info.update({k: v for k, v in new.items() if k.startswith('_')})
-                p.leader_info = json.dumps(info, ensure_ascii=False)
         for sid, p in by_sid.items():
             if p.role == 'leader' and sid not in seen and p.hr_state == 'current' and p.id is not None:
                 items.append({'key': f'former:{sid}', 'kind': 'former',

@@ -8,7 +8,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
 
-from components import ui
+from components import change_review, ui
 from services import auth, leader_sync, leader_versions, leaders
 
 dash.register_page(__name__, path='/leaders', name='리더', title='업무 기록 · 리더')
@@ -16,7 +16,7 @@ dash.register_page(__name__, path='/leaders', name='리더', title='업무 기�
 _LINK = '상세'
 _EDIT = 'edit'  # 줄 맨 앞 ✎ — 누르면 줄 고치기 창
 _ROW_META = (_LINK, _EDIT, 'id', 'former', 'ov')
-_PLAN_KINDS = [('add', '새 리더'), ('set', '바뀐 정보'), ('former', '지난 리더로 (리더급에서 빠짐)'),
+_PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에서 빠짐)'),
                ('extras', '경력·발령 · 평가 · 리더십진단')]
 
 
@@ -91,6 +91,9 @@ def layout(**_):
                 *[html.Div([html.Div(id=f'lp-title-{k}', className='fw-semibold small mb-1'),
                             dbc.Checklist(id=f'lp-{k}', options=[], value=[], className='small ms-2')],
                            id=f'lp-group-{k}', className='mb-3') for k, _ in _PLAN_KINDS],
+                html.Div('바뀐 정보 — 값마다', className='fw-semibold small mb-1'),
+                change_review.editor('lp-cells', hint='People in SAIT 값으로 바뀌는 칸입니다. 체크한 값만 반영하고, 체크를 풀면 '
+                                                      '지금 값 그대로 두었다가 다음 불러오기 때 다시 보여 줍니다. 머리 아래 칸에 글자를 넣으면 거릅니다.'),
             ]),
             dbc.ModalFooter([
                 html.Span('고른 것만 반영합니다. 고르지 않은 것은 지금 값 그대로 두고, 다음 불러오기 때 다시 제안합니다.',
@@ -98,7 +101,7 @@ def layout(**_):
                 dbc.Button('취소', id='lp-cancel', color='secondary', outline=True),
                 dbc.Button('선택 반영', id='lp-apply', color='primary'),
             ]),
-        ], id='lp-modal', is_open=False, size='lg', scrollable=True),
+        ], id='lp-modal', is_open=False, size='xl', scrollable=True),
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('리더 직접 추가')),
             dbc.ModalBody([
@@ -152,6 +155,21 @@ def layout(**_):
                            color='danger', outline=True, style={'display': 'none'}),
             ], className='d-flex align-items-center flex-wrap gap-1'),
             html.Div(id='ld-ver-info', className='small mt-2'),
+            html.Div(id='ld-up-box', style={'display': 'none'}, className='mt-2', children=[
+                dcc.Upload(id='ld-ver-upload', multiple=False, accept='.xlsx,.xlsm,.xls,.csv',
+                           children=html.Div([html.I(className='bi bi-upload me-1'),
+                                              '이 기준일 명단을 엑셀로 덮어쓰기 — 파일을 끌어 놓거나 눌러서 고르기 '
+                                              '(첫 줄은 칸 이름: 성명·사원번호와 리더급 현황 칸, 다른 칸은 더한 칸으로)']),
+                           className='border border-2 rounded p-2 small text-muted text-center',
+                           style={'borderStyle': 'dashed', 'cursor': 'pointer'}),
+                dcc.Store(id='ld-up-data'),
+                html.Div(id='ld-up-preview', className='small mt-2'),
+                change_review.editor('ld-up-cells'),
+                html.Div([
+                    dbc.Button('덮어쓰기', id='ld-up-apply', size='sm', color='danger', className='me-2'),
+                    dbc.Button('취소', id='ld-up-cancel', size='sm', color='secondary', outline=True),
+                ], id='ld-up-actions', style={'display': 'none'}, className='mt-1'),
+            ]),
         ], className='py-2'), className='mb-2'),
         dcc.Download(id='ld-ver-dl'),
         dcc.Loading(dbc.Alert(id='ld-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
@@ -163,6 +181,14 @@ def layout(**_):
                        title='고른 사람을 이 기준일 명단에서 뺍니다 — 사람·기록은 지우지 않고, 다른 기준일 명단도 그대로. '
                              '아래 "명단에 넣기"로 되돌릴 수 있습니다'),
             dcc.ConfirmDialog(id='ld-delete-confirm'),
+            dbc.ButtonGroup([
+                dbc.Button(html.I(className='bi bi-arrow-up'), id='ld-up', size='sm', color='secondary', outline=True,
+                           disabled=True, title='고른 줄을 한 칸 위로'),
+                dbc.Button(html.I(className='bi bi-arrow-down'), id='ld-down', size='sm', color='secondary', outline=True,
+                           disabled=True, title='고른 줄을 한 칸 아래로'),
+                dbc.Button('편제 순', id='ld-order-reset', size='sm', color='secondary', outline=True,
+                           title='오늘 기준 명단의 순서를 조직 편제 순으로 되돌립니다 (직접 옮긴 순서를 지움)'),
+            ], className='me-1'),
             dbc.Button([html.I(className='bi bi-layout-three-columns me-1'), '칸 고르기'], id='lc-open', size='sm',
                        color='secondary', outline=True, className='me-1',
                        title='이 기준일 표에 보일 칸을 고르고, 필요한 칸을 더합니다 (기준일마다 따로)'),
@@ -280,6 +306,7 @@ def _diff_view(d: dict, title: str):
 @callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'),
           Output('ld-ver-download', 'style'), Output('ld-ver-delete', 'style'), Output('ld-ver-save', 'style'),
           Output('ld-add-person', 'options'), Output('ld-add-person', 'value'), Output('ld-former', 'disabled'),
+          Output('ld-up-box', 'style'), Output('ld-order-reset', 'style'),
           Input('ld-refresh', 'data'), Input('ld-date', 'value'), Input('ld-info-refresh', 'data'))
 def versions(_, day, _info=None):
     """기준일 안내 — 그날 버전인지·가져온 것인지, 직전 버전과의 비교, 명단에 넣을 수 있는 사람."""
@@ -296,11 +323,11 @@ def versions(_, day, _info=None):
         cmp = _diff_view(leader_versions.diff(last['rows'], leader_versions.current_rows()),
                          f"{last['valid_date']} 기준 버전과 비교") if last else None
         former = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if '지난 리더' in c['label']]
-        return opts, [head, cmp], hide, hide, hide, former, [], False
+        return opts, [head, cmp], hide, hide, hide, former, [], False, hide, show
     try:
         rows, src = leader_versions.rows_for(day)
     except ValueError as e:
-        return opts, html.Div(str(e), className='text-danger'), hide, hide, hide, [], [], True
+        return opts, html.Div(str(e), className='text-danger'), hide, hide, hide, [], [], True, hide, hide
     if src == 'version':
         v = leader_versions.get(day)
         head = html.Div(f"{day} 기준 버전 — 저장 {v['saved_at']} {v['saved_by']}".rstrip()
@@ -317,7 +344,7 @@ def versions(_, day, _info=None):
     have = {leader_versions.row_key(r) for r in rows}
     adds = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if str(c['id']) not in have]
     exact = src == 'version'
-    return (opts, [head, cmp], show if exact else hide, show if exact else hide, show, adds, [], True)
+    return (opts, [head, cmp], show if exact else hide, show if exact else hide, show, adds, [], True, show, hide)
 
 
 @callback(Output('ld-date', 'value'), Output('ld-ver', 'value'), Input('ld-ver', 'value'), Input('ld-today', 'n_clicks'),
@@ -522,9 +549,93 @@ def save_row_editor(_s, _c, values, ids, key, rows, day, r):
     return False, '', False, _done_message(day, [f"{row.get('성명') or ''} {c}" for c in saved], []), (r or 0) + 1
 
 
-@callback(Output('ld-delete', 'disabled'), Input('ld-table', 'selected_row_ids'))
+@callback(Output('ld-delete', 'disabled'), Output('ld-up', 'disabled'), Output('ld-down', 'disabled'),
+          Input('ld-table', 'selected_row_ids'))
 def can_delete(ids):
-    return not ids
+    return (not ids,) * 3
+
+
+@callback(Output('ld-table', 'data', allow_duplicate=True), Output('ld-table', 'selected_rows', allow_duplicate=True),
+          Output('ld-table', 'selected_row_ids', allow_duplicate=True), Output('ld-saved', 'children', allow_duplicate=True),
+          Output('ld-info-refresh', 'data', allow_duplicate=True),
+          Input('ld-up', 'n_clicks'), Input('ld-down', 'n_clicks'), Input('ld-order-reset', 'n_clicks'),
+          State('ld-table', 'selected_row_ids'), State('ld-date', 'value'), State('ld-q', 'value'),
+          State('ld-former', 'value'), State('ld-info-refresh', 'data'), prevent_initial_call=True)
+def move_rows(_u, _d, _r, ids, day, q, former, n):
+    """고른 줄을 한 칸 위/아래로 — 고른 채로 두어 여러 번 누를 수 있다. 오늘 기준이면 오늘 명단 순서, 다른 날이면 그 버전."""
+    nu = no_update
+    trig = ctx.triggered_id
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 5
+    if trig == 'ld-order-reset':
+        leaders.reset_order()
+        leader_versions.save_if_changed(by=auth.current_name(), note='순서 바꿈')
+        data, *_ = _render(q, former, day)
+        return data, [], [], '오늘 기준 명단을 조직 편제 순으로 되돌렸습니다.', nu
+    if not ids:
+        return (nu,) * 5
+    up, by = trig == 'ld-up', auth.current_name()
+    fresh = not _is_today(day) and leader_versions.get(day) is None
+    if _is_today(day):
+        leaders.move(ids, up)
+        leader_versions.save_if_changed(by=by, note='순서 바꿈')
+    else:
+        leader_versions.move(day, ids, up, by=by)
+    data, *_ = _render(q, former, day)
+    picked = {str(i) for i in ids}
+    rows = [i for i, r in enumerate(data) if str(r['id']) in picked]
+    return data, rows, ids, nu, ((n or 0) + 1 if fresh else nu)
+
+
+@callback(Output('ld-up-data', 'data'), Output('ld-up-preview', 'children'), Output('ld-up-actions', 'style'),
+          Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Output('ld-ver-upload', 'contents'),
+          *change_review.outputs('ld-up-cells'),
+          Input('ld-ver-upload', 'contents'), Input('ld-up-apply', 'n_clicks'), Input('ld-up-cancel', 'n_clicks'),
+          Input('ld-date', 'value'),
+          State('ld-ver-upload', 'filename'), State('ld-up-data', 'data'), State('ld-refresh', 'data'),
+          State('ld-up-cells', 'data'), State('ld-up-cells', 'selected_row_ids'),
+          prevent_initial_call=True)
+def upload_version(contents, _a, _c, day, filename, data, r, cells, picked):
+    """기준일 명단을 엑셀로 덮어쓰기 — 올리면 바뀌는 값을 하나하나 보여 주고(체크를 풀면 반영에서 뺌),
+    '덮어쓰기'를 눌러야 바꾼다."""
+    nu, hide = no_update, {'display': 'none'}
+    clear = change_review.CLEAR
+    trig = ctx.triggered_id
+    if trig in ('ld-up-cancel', 'ld-date'):
+        return (None, '', hide, nu, nu, nu, nu, None, *clear)
+    if trig == 'ld-ver-upload':
+        if not contents or _is_today(day):
+            return (nu,) * 13
+        from services import excel_import
+        try:
+            up = leader_versions.read_upload(excel_import.parse_upload(contents, filename or ''))
+        except (excel_import.ImportError_, ValueError) as e:
+            return (None, html.Div(str(e), className='text-danger'), hide, nu, nu, nu, nu, None, *clear)
+        rows, _ = leader_versions.rows_for(day)
+        changes = leader_versions.cell_changes(rows, up['rows'], up['columns'])
+        lines = [html.Div([html.B(f"{filename} — {len(up['rows'])}명"), f" (사람을 찾음 {up['matched']}명)"]),
+                 html.Div('칸: ' + ', '.join(up['columns']))]
+        if up['unmatched']:
+            lines.append(html.Div('등록된 사람을 찾지 못한 줄 (그대로 넣지만 "상세" 화면은 없음): '
+                                  + ', '.join(up['unmatched'][:15]) + (' …' if len(up['unmatched']) > 15 else ''),
+                                  className='text-warning'))
+        if up['ambiguous']:
+            lines.append(html.Div('이름이 같은 사람이 여럿이라 고르지 못함 (사원번호를 넣으세요): ' + ', '.join(up['ambiguous']),
+                                  className='text-warning'))
+        lines.append(html.Div(f'아래 바뀌는 값 중 체크한 것만 {day} 기준 명단에 반영합니다 (엑셀에 없는 칸은 그대로, '
+                              '다른 기준일과 사람 정보도 그대로).', className='text-muted'))
+        return (up, lines, {}, nu, nu, nu, nu, None, *change_review.show(changes))
+    if trig == 'ld-up-apply' and data:
+        skip = change_review.skipped(cells, picked)
+        try:
+            v = leader_versions.replace_from_upload(day, data, by=auth.current_name(), skip=skip)
+        except ValueError as e:
+            return (nu, html.Div(str(e), className='text-danger'), *(nu,) * 11)
+        msg = f"{day} 기준 명단에 엑셀을 반영했습니다 ({v['count']}명" + (f", 빼기로 한 값 {len(skip)}건은 그대로" if skip else '') + ').'
+        return (None, '', hide, msg, True, 'success', (r or 0) + 1, None, *clear)
+    return (nu,) * 13
 
 
 @callback(Output('ld-delete-confirm', 'displayed'), Output('ld-delete-confirm', 'message'),
@@ -616,35 +727,40 @@ def _plan_view(plan: dict) -> list:
     return out
 
 
+_CELLS_OUT = change_review.outputs('lp-cells')
+
+
 @callback(Output('lp-modal', 'is_open'), Output('lp-plan', 'data'), Output('lp-apply', 'disabled'), *_PLAN_OUT,
           Output('ld-msg', 'children'), Output('ld-msg', 'is_open'), Output('ld-msg', 'color'),
-          Output('ld-refresh', 'data', allow_duplicate=True),
+          Output('ld-refresh', 'data', allow_duplicate=True), *_CELLS_OUT,
           Input('ld-sync', 'n_clicks'), Input('lp-cancel', 'n_clicks'), Input('lp-apply', 'n_clicks'),
           State('lp-plan', 'data'), *[State(f'lp-{k}', 'value') for k, _ in _PLAN_KINDS], State('ld-refresh', 'data'),
-          prevent_initial_call=True)
+          State('lp-cells', 'selected_row_ids'), prevent_initial_call=True)
 def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
-    """불러오기 → 제안 창(고르기) → 선택 반영. 제안을 만들 때는 DB 를 바꾸지 않는다."""
+    """불러오기 → 제안 창(고르기 — 바뀐 정보는 값마다) → 선택 반영. 제안을 만들 때는 DB 를 바꾸지 않는다."""
     nu = no_update
     keep = (nu,) * len(_PLAN_OUT)
+    cells_nu = (nu,) * len(_CELLS_OUT)
     trig = ctx.triggered_id
-    *chosen, r = chosen_and_r
+    *chosen, r, picked_cells = chosen_and_r
     if trig == 'lp-cancel':
-        return (False, None, nu, *keep, nu, nu, nu, nu)
+        return (False, None, nu, *keep, nu, nu, nu, nu, *cells_nu)
     if trig == 'ld-sync' and n_sync:
         try:
             plan = leader_sync.plan_leaders()
         except leader_sync.SyncError as e:
-            return (nu, nu, nu, *keep, str(e), True, 'danger', nu)
+            return (nu, nu, nu, *keep, str(e), True, 'danger', nu, *cells_nu)
         if not plan['items']:
-            return (False, None, nu, *keep, _plan_view(plan)[0], True, 'secondary', (r or 0) + 1)
-        return (True, {'n': len(plan['items'])}, False, *_plan_view(plan), nu, nu, nu, nu)
+            return (False, None, nu, *keep, _plan_view(plan)[0], True, 'secondary', (r or 0) + 1, *cells_nu)
+        cells = [c for i in plan['items'] if i['kind'] == 'set' for c in i.get('cells') or []]
+        return (True, {'n': len(plan['items'])}, False, *_plan_view(plan), nu, nu, nu, nu, *change_review.show(cells))
     if trig != 'lp-apply' or not n_apply or not plan:
-        return (nu, nu, nu, *keep, nu, nu, nu, nu)
-    keys = [k for vals in chosen for k in (vals or [])]
+        return (nu, nu, nu, *keep, nu, nu, nu, nu, *cells_nu)
+    keys = [k for vals in chosen for k in (vals or [])] + list(picked_cells or [])
     try:
         res = leader_sync.apply_leaders(keys, by=auth.current_name())
     except leader_sync.SyncError as e:
-        return (nu, nu, nu, *keep, str(e), True, 'danger', nu)
+        return (nu, nu, nu, *keep, str(e), True, 'danger', nu, *cells_nu)
     parts = []
     if res['added']:
         parts.append(f"새 리더 {len(res['added'])}명")
@@ -657,15 +773,18 @@ def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
     msg = ('반영했습니다 — ' + ' · '.join(parts)) if parts else '고른 제안이 없어 바꾸지 않았습니다.'
     if res.get('version'):
         msg += f" (현황이 바뀌어 {res['version']} 유효일 버전으로 남겼습니다)"
-    return (False, None, True, *keep, msg, True, 'success' if parts else 'secondary', (r or 0) + 1)
+    return (False, None, True, *keep, msg, True, 'success' if parts else 'secondary', (r or 0) + 1, *cells_nu)
 
 
 @callback(*[Output(f'lp-{k}', 'value', allow_duplicate=True) for k, _ in _PLAN_KINDS],
+          Output('lp-cells', 'selected_row_ids', allow_duplicate=True), Output('lp-cells', 'selected_rows', allow_duplicate=True),
           Input('lp-all', 'n_clicks'), Input('lp-none', 'n_clicks'),
-          *[State(f'lp-{k}', 'options') for k, _ in _PLAN_KINDS], prevent_initial_call=True)
-def select_all(_a, _n, *opts):
+          *[State(f'lp-{k}', 'options') for k, _ in _PLAN_KINDS], State('lp-cells', 'data'), prevent_initial_call=True)
+def select_all(_a, _n, *opts_and_cells):
+    *opts, cells = opts_and_cells
     on = ctx.triggered_id == 'lp-all'
-    return [[o['value'] for o in (x or [])] if on else [] for x in opts]
+    return [[o['value'] for o in (x or [])] if on else [] for x in opts] + [
+        [c['id'] for c in cells or []] if on else [], list(range(len(cells or []))) if on else []]
 
 
 @callback(Output('ldn-modal', 'is_open'), Output('ldn-error', 'children'), Output('ldn-error', 'is_open'),
@@ -733,3 +852,7 @@ def pick_columns(_o, _c, _s, _a, day, base, opts, custom, new, r):
     if _is_today(day):  # 오늘 버전도 같은 칸으로
         leader_versions.save_if_changed(by=auth.current_name(), note='칸 바꿈')
     return (False, nu, nu, nu, nu, nu, '', False, (r or 0) + 1)
+
+
+change_review.register('ld-up-cells')
+change_review.register('lp-cells')

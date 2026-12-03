@@ -548,3 +548,115 @@ def test_row_refresh_after_edit_shows_saved_values():
     page._save_cells('', a['id'], {'Platform': ''}, '나')  # 비우면 SAIT 값으로
     row = page._fresh_row('', a['id'], cols)
     assert row['Platform'] == 'AI센터' and row['ov'] == '||'
+
+
+def test_move_rows_today_and_by_reference_date(tmp_path, monkeypatch):
+    from services import leader_versions, leaders, store
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    assert leader_versions.move_keys(['a', 'b', 'c', 'd'], ['c', 'd'], up=True) == ['a', 'c', 'd', 'b']
+    assert leader_versions.move_keys(['a', 'b', 'c'], ['a'], up=True) == ['a', 'b', 'c']  # 맨 위에서 멈춤
+    assert leader_versions.move_keys(['a', 'b', 'c'], ['a'], up=False) == ['b', 'a', 'c']
+    ids = [store.create_person(n, role='leader', source_id=f'L{i}')['id'] for i, n in enumerate(['가', '나', '다'])]
+    names = lambda: [r['성명'] for r in leaders.list_status()]  # noqa: E731
+    assert names() == ['가', '나', '다']  # 편제 순 (같은 조직이면 이름 순)
+    leaders.move([ids[0]], up=False)  # 가를 한 칸 아래로
+    assert names() == ['나', '가', '다']
+    leaders.move([ids[2]], up=True)  # 다를 한 칸 위로
+    assert names() == ['나', '다', '가']
+    d = store.create_person('라', role='leader', source_id='L9')  # 새로 들어온 사람은 맨 아래
+    assert names()[-1] == '라'
+    leaders.reset_order()
+    assert names() == ['가', '나', '다', '라']
+    # 기준일 버전 — 그날 명단에서만 순서가 바뀐다
+    rows, _ = leader_versions.rows_for('2026-03-01')
+    first = leader_versions.row_key(rows[0])
+    v = leader_versions.move('2026-03-01', [first], up=False)
+    assert leader_versions.row_key(leader_versions.get('2026-03-01')['rows'][1]) == first
+    assert v['count'] == 4 and d['id']
+
+
+def test_overwrite_reference_date_from_excel():
+    from services import leader_versions, store
+    a = store.create_person('가리더', role='leader', source_id='00000001')
+    store.create_person('나리더', role='leader', source_id='00000002')
+    leader_versions.save('2026-03-01')  # 원래 그날 명단: 가·나
+    table = {'headers': ['사원번호', '성명', 'CL', '보직 수행시작일', '승진 예정'],
+             'rows': [['1', '가리더', 'CL4', '2024.3.1', '상무'],  # 엑셀이 앞 0 을 지운 사번
+                      ['', '없는사람', 'CL3', '', ''],
+                      ['', '', '', '', '']]}
+    up = leader_versions.read_upload(table)
+    assert (up['matched'], up['unmatched'], up['skipped']) == (1, ['없는사람'], 1)
+    assert up['columns'] == ['사원번호', '성명', 'CL', '보직 수행시작일', '승진 예정']
+    assert up['rows'][0]['person_id'] == a['id'] and up['rows'][0]['보직 수행시작일'] == '2024-03-01'
+    v = leader_versions.replace_from_upload('2026-03-01', up, by='나')
+    got = leader_versions.get('2026-03-01')
+    assert v['count'] == 2 and [r['성명'] for r in got['rows']] == ['가리더', '없는사람']  # 나리더는 빠짐
+    assert got['rows'][0]['보직 수행기간'] == '2.0년' and got['columns'][-1] == '승진 예정'
+    # 이름 없는 줄도 고칠 수 있다 (이름으로 줄을 찾음)
+    leader_versions.edit_cell('2026-03-01', 'name:없는사람', 'CL', 'CL4')
+    assert leader_versions.get('2026-03-01')['rows'][1]['CL'] == 'CL4'
+    with pytest.raises(ValueError, match='성명'):
+        leader_versions.read_upload({'headers': ['이름', '부서'], 'rows': [['a', 'b']]})
+
+
+def test_sait_changes_can_be_applied_value_by_value(env):
+    from sqlalchemy import create_engine, text
+    leader_sync.sync_leaders()
+    with create_engine(f'sqlite:///{env}').begin() as c:
+        c.execute(text("UPDATE researchers SET position='CL5' WHERE researcher_id='L001'"))
+    plan = leader_sync.plan_leaders()
+    item = next(i for i in plan['items'] if i['key'] == 'set:L001')
+    cells = {c['column']: c for c in item['cells']}
+    assert cells['직급']['old'] == 'CL4' and cells['직급']['new'] == 'CL5' and cells['직급']['kind'] == '변경'
+    assert 'CL' in cells  # 현황 칸도 값마다
+    # 직급만 고르고 현황 칸 CL 은 뺀다 → CL 은 그대로, 다음 불러오기 때 다시 제안
+    leader_sync.apply_leaders(['cell:L001:직급'])
+    park = {x['성명']: x for x in leaders.list_status()}['박팀장']
+    assert park['CL'] == 'CL4' and store.get_person(park['id'])['position'] == 'CL5'
+    again = next(i for i in leader_sync.plan_leaders()['items'] if i['key'] == 'set:L001')
+    assert [c['column'] for c in again['cells']] == ['CL']
+    leader_sync.apply_leaders(['cell:L001:CL'])
+    assert {x['성명']: x for x in leaders.list_status()}['박팀장']['CL'] == 'CL5'
+    assert not any(i['key'] == 'set:L001' for i in leader_sync.plan_leaders()['items'])
+
+
+def test_excel_upload_shows_each_value_and_can_skip():
+    from services import excel_import, leaders, store
+    a = store.create_person('가리더', role='leader', source_id='00000001')
+    leaders.save_status(a['id'], '과제구분', '선행')
+    table = {'headers': ['사원번호', '성명', '과제구분', '과제명', 'Platform'],
+             'rows': [['1', '가리더', '양산', '새 과제', ''], ['9', '새리더', '선행', '', '']]}
+    targets = ['key:source_id', 'key:name', 'status:과제구분', 'status:과제명', 'ignore']
+    prev = excel_import.run(table, targets, create_missing=True, apply=False, role='leader')
+    cells = {c['key']: c for c in prev['cells']}
+    assert cells['0:status:과제구분']['old'] == '선행' and cells['0:status:과제구분']['new'] == '양산'
+    assert cells['0:status:과제구분']['kind'] == '변경' and cells['0:status:과제명']['kind'] == '추가'
+    assert cells['1:__new']['kind'] == '새 사람'
+    # 과제명 값과 새 사람은 빼고 반영
+    r = excel_import.run(table, targets, create_missing=True, apply=True, role='leader',
+                         skip={'0:status:과제명', '1:__new'})
+    row = {x['성명']: x for x in leaders.list_status()}['가리더']
+    assert (row['과제구분'], row['과제명']) == ('양산', '') and r['created'] == []
+    assert '새리더' not in {x['성명'] for x in leaders.list_status()}
+
+
+def test_version_overwrite_value_by_value():
+    from services import leader_versions, store
+    a = store.create_person('가리더', role='leader', source_id='00000001')
+    store.create_person('나리더', role='leader', source_id='00000002')
+    leader_versions.save('2026-03-01')
+    leader_versions.edit_cell('2026-03-01', str(a['id']), 'CL', 'CL3')
+    up = leader_versions.read_upload({'headers': ['사원번호', '성명', 'CL', '과제구분'],
+                                      'rows': [['1', '가리더', 'CL4', '선행'], ['', '새사람', 'CL2', '']]})
+    rows, _ = leader_versions.rows_for('2026-03-01')
+    ch = {c['key']: c for c in leader_versions.cell_changes(rows, up['rows'], up['columns'])}
+    k = str(a['id'])
+    assert ch[f'{k}|CL']['kind'] == '변경' and ch[f'{k}|과제구분']['kind'] == '추가'
+    assert ch['name:새사람|__add']['kind'] == '새 사람'
+    removed = [c for c in ch.values() if c['kind'] == '빠지는 사람']
+    assert [c['name'] for c in removed] == ['나리더']
+    # CL 변경과 나리더 빼기는 반영하지 않음 → CL 은 CL3 그대로, 나리더는 남는다 (엑셀 순서 뒤에)
+    v = leader_versions.replace_from_upload('2026-03-01', up, skip={f'{k}|CL', removed[0]['key']})
+    got = leader_versions.get('2026-03-01')['rows']
+    assert [r['성명'] for r in got] == ['가리더', '새사람', '나리더'] and v['count'] == 3
+    assert (got[0]['CL'], got[0]['과제구분']) == ('CL3', '선행')

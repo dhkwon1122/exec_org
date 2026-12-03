@@ -175,7 +175,143 @@ def _edit(day: str, by: str, change, note: str = '') -> dict:
 
 
 def row_key(r: dict) -> str:
-    return str(r.get('person_id') or '') or str(r.get('사원번호') or '')
+    return str(r.get('person_id') or '') or str(r.get('사원번호') or '') or (f"name:{r.get('성명')}" if r.get('성명') else '')
+
+
+# ── 줄 순서 ─────────────────────────────────────────────────────────
+
+def move_keys(keys_in_order: list[str], picked, up: bool) -> list[str]:
+    """고른 줄을 한 칸 위/아래로 — 고른 줄끼리는 순서를 지키고, 맨 위·맨 아래에서는 멈춘다."""
+    out, picked = list(keys_in_order), {str(k) for k in picked or []}
+    rng = range(1, len(out)) if up else range(len(out) - 2, -1, -1)
+    for i in rng:
+        j = i - 1 if up else i + 1
+        if out[i] in picked and out[j] not in picked:
+            out[i], out[j] = out[j], out[i]
+    return out
+
+
+def move(day: str, keys, up: bool, by: str = '') -> dict:
+    """기준일 명단에서 고른 줄을 한 칸 위/아래로 (그날 버전이 없으면 가져온 명단으로 만든다)."""
+    def change(rows):
+        order = move_keys([row_key(r) for r in rows], keys, up)
+        by_key = {row_key(r): r for r in rows}
+        rows[:] = [by_key[k] for k in order]
+    return _edit(day, by, change)
+
+
+# ── 엑셀로 기준일 버전 덮어쓰기 ─────────────────────────────────────────
+
+def read_upload(table: dict) -> dict:
+    """올린 표(excel_import.parse_upload) → 기준일 버전에 넣을 줄. 사원번호(없으면 성명)로 사람을 찾는다.
+    → {'rows', 'columns', 'matched', 'unmatched': [이름], 'ambiguous': [이름], 'skipped': 빈 줄 수}"""
+    from services import store
+    from services.db import Person
+    headers = [str(h or '').strip() for h in table.get('headers') or []]
+    if '성명' not in headers and '사원번호' not in headers:
+        raise ValueError('엑셀 첫 줄(제목)에 "성명" 이나 "사원번호" 칸이 있어야 합니다.')
+    with db.SessionLocal() as s:
+        people = list(s.scalars(select(Person)))
+    by_sid = {p.source_id: p for p in people if p.source_id}
+    by_name: dict[str, list] = {}
+    for p in people:
+        by_name.setdefault(p.name, []).append(p)
+    rows, unmatched, ambiguous, skipped, matched = [], [], [], 0, 0
+    for raw in table.get('rows') or []:
+        r = {h: str(v if v is not None else '').strip() for h, v in zip(headers, raw) if h and not h.startswith('(제목 없음')}
+        if not any(r.values()):
+            skipped += 1
+            continue
+        if r.get('사원번호'):
+            r['사원번호'] = store.norm_sid(r['사원번호'])
+        if r.get('보직 수행시작일'):
+            r['보직 수행시작일'] = leaders.norm_start_date(r['보직 수행시작일'])
+        p = by_sid.get(r.get('사원번호') or '')
+        if p is None and r.get('성명') and not r.get('사원번호'):
+            cands = by_name.get(r['성명'], [])
+            if len(cands) > 1:
+                ambiguous.append(r['성명'])
+            p = cands[0] if len(cands) == 1 else None
+        if p is not None:
+            matched += 1
+            r.setdefault('성명', p.name)
+            if not r.get('성명'):
+                r['성명'] = p.name
+        else:
+            unmatched.append(r.get('성명') or r.get('사원번호') or '(이름 없음)')
+        rows.append({**r, 'person_id': p.id if p else None, 'role': (p.role or '') if p else ''})
+    cols = leaders.clean_columns([h for h in headers if h not in ('person_id', 'role', '상세')])
+    return {'rows': rows, 'columns': cols, 'matched': matched, 'unmatched': unmatched, 'ambiguous': ambiguous,
+            'skipped': skipped}
+
+
+_CELL_SKIP = ('person_id', 'role', '보직 수행기간')
+
+
+def _summary_of(r: dict) -> str:
+    return ' · '.join(str(r.get(c)) for c in ('직책구분', '부서명', 'CL') if r.get(c))
+
+
+def cell_changes(old_rows: list[dict], new_rows: list[dict], columns: list[str]) -> list[dict]:
+    """지금 명단 → 올린 명단의 바뀜을 값 하나하나로 (components/change_review.py). 올린 칸(columns)만 비교한다 —
+    엑셀에 없는 칸은 건드리지 않음. key: '<줄>|<칸>', 새 사람 '<줄>|__add', 빠지는 사람 '<줄>|__remove'."""
+    from components.change_review import kind_of
+    before = {row_key(r): r for r in old_rows or []}
+    after = {row_key(r): r for r in new_rows or []}
+    cols = [c for c in columns or [] if c not in _CELL_SKIP]
+    out = []
+    for k, r in after.items():
+        if k not in before:
+            out.append({'key': f'{k}|__add', 'kind': '새 사람', 'name': r.get('성명') or '', 'column': '(명단에 넣기)',
+                        'old': '', 'new': _summary_of(r)})
+            continue
+        for c in cols:
+            a, b = str(before[k].get(c) or '').strip(), str(r.get(c) or '').strip()
+            if a != b:
+                out.append({'key': f'{k}|{c}', 'kind': kind_of(a, b), 'name': r.get('성명') or before[k].get('성명') or '',
+                            'column': c, 'old': a, 'new': b})
+    for k, r in before.items():
+        if k not in after:
+            out.append({'key': f'{k}|__remove', 'kind': '빠지는 사람', 'name': r.get('성명') or '',
+                        'column': '(명단에서 빼기)', 'old': _summary_of(r), 'new': ''})
+    return out
+
+
+def apply_changes(old_rows: list[dict], new_rows: list[dict], columns: list[str], skip=None) -> list[dict]:
+    """고른 바뀜만 반영한 명단 — 순서는 올린 엑셀대로, 빼지 않기로 한 사람은 그 뒤에 원래 순서로."""
+    skip = set(skip or [])
+    before = {row_key(r): r for r in old_rows or []}
+    cols = [c for c in columns or [] if c not in _CELL_SKIP]
+    out, seen = [], set()
+    for r in new_rows or []:
+        k = row_key(r)
+        seen.add(k)
+        if k not in before:
+            if f'{k}|__add' not in skip:
+                out.append(dict(r))
+            continue
+        row = dict(before[k])
+        for c in cols:
+            if f'{k}|{c}' not in skip:
+                row[c] = r.get(c, '')
+        if not row.get('person_id') and r.get('person_id'):
+            row['person_id'], row['role'] = r['person_id'], r.get('role', '')
+        out.append(row)
+    out += [dict(r) for k, r in before.items() if k not in seen and f'{k}|__remove' in skip]
+    return out
+
+
+def replace_from_upload(day: str, upload: dict, by: str = '', note: str = '엑셀 업로드', skip=None) -> dict:
+    """기준일 버전을 올린 엑셀 내용으로 덮어쓴다 (명단·칸·순서 엑셀대로). skip: 반영에서 뺄 바뀜 key (cell_changes).
+    엑셀에 없는 칸은 지금 값 그대로. 보직 수행기간은 기준일로 다시 계산."""
+    day = _check_date(day)
+    if not upload.get('rows'):
+        raise ValueError('올린 엑셀에 명단이 없습니다.')
+    current, _ = rows_for(day)
+    rows = [_with_tenure(r, day) for r in apply_changes(current, upload['rows'], upload.get('columns'), skip)]
+    if not rows:
+        raise ValueError('반영하면 명단이 비게 됩니다 — 빠지는 사람 중 남길 사람을 체크 해제하세요.')
+    return save(day, by=by, note=note, rows=rows, columns=upload.get('columns'))
 
 
 def edit_cell(day: str, key: str, column: str, value: str, by: str = '') -> dict:
