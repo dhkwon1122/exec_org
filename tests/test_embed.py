@@ -2,6 +2,7 @@
 import json
 
 import pytest
+from sqlalchemy import select
 
 from services import db, embed, store
 from services.db import Embedding
@@ -255,3 +256,225 @@ def test_inbox_and_history_search_show_similar_mails(fresh_db, monkeypatch):
     text = json.dumps(out, default=lambda o: o.to_plurality_json() if hasattr(o, 'to_plurality_json') else str(o),
                       ensure_ascii=False)
     assert '뜻이 비슷한 메일 1건 포함' in label and f'/inbox?mail={a}' in text
+
+
+@pytest.mark.parametrize('kind', ['inbox', 'mail', 'ref'])
+def test_long_sources_find_evidence_past_first_3000_characters(fresh_db, kind):
+    from services.db import InboundMail, MailAttachment
+    text = '일반 검토 사항입니다.\n' * 700 + '김 상무 보직 변경을 결정했습니다.'
+    mail_id = _inbound('공유 자료', text if kind == 'inbox' else '자료 전달')
+    if kind == 'inbox':
+        item_id = mail_id
+    elif kind == 'mail':
+        with db.SessionLocal() as s:
+            a = MailAttachment(mail_id=mail_id, filename='검토안.txt', doc_key='검토안', text=text)
+            s.add(a)
+            s.commit()
+            item_id = a.id
+    else:
+        t = store.create_task('검토')
+        item_id = store.add_reference(t['id'], 'note', title='검토안', note=text)['id']
+    _index_all()
+    hits = embed.search('인사 발령', kinds=(kind,), with_passages=True)
+    assert len(hits) == 1 and hits[0]['id'] == item_id
+    assert hits[0]['passage_offset'] > 3000
+    assert '보직 변경' in hits[0]['passage']
+
+
+def test_tail_only_edit_invalidates_index_and_keeps_all_original_text(fresh_db):
+    from services.db import InboundMail, EmbeddingPassage
+    prefix = '일반 검토 내용\n' * 900
+    mid = _inbound('검토안', prefix + '보직 변경')
+    _index_all()
+    assert embed.search('인사 발령', kinds=('inbox',))
+    with db.SessionLocal() as s:
+        s.get(InboundMail, mid).body = prefix + '해외 방문'
+        s.commit()
+    assert embed.scan() == 1
+    assert embed.coverage()['inbox']['pending'] == 1
+    _index_all()
+    assert embed.search('인사 발령', kinds=('inbox',)) == []
+    assert embed.search('출장', kinds=('inbox',))[0]['id'] == mid
+    with db.SessionLocal() as s:
+        parts = list(s.scalars(select(EmbeddingPassage).order_by(EmbeddingPassage.position)))
+        assert parts[0].start_offset == 0
+        assert parts[-1].content.endswith('해외 방문')
+        for left, right in zip(parts, parts[1:]):
+            assert left.start_offset + len(left.content) >= right.start_offset
+
+
+def test_semantic_date_and_exclusion_are_applied_before_top_k(fresh_db):
+    from services import mailbox
+    for i in range(35):
+        _inbound(f'예전 안내 {i}', '보직 변경', mail_date='2020-01-01')
+    current = _inbound('이번 안내', '보직 변경', mail_date='2026-11-01')
+    _index_all()
+    found = mailbox.similar_mails('인사 발령', limit=1, date_from='2026-01-01')
+    assert [m['id'] for m in found] == [current]
+    assert '보직 변경' in found[0]['matched_passage']
+    old = mailbox.similar_mails('인사 발령', limit=1, exclude={current}, date_to='2020-12-31')
+    assert len(old) == 1 and old[0]['id'] != current
+
+
+def test_long_document_passages_do_not_crowd_out_other_sources(fresh_db):
+    first = _inbound('출장 계획', '해외 방문\n' * 3000)
+    second = _inbound('출장 안내', '해외 방문')
+    _index_all()
+    assert {h['id'] for h in embed.search('출장', kinds=('inbox',), limit=2)} == {first, second}
+
+
+def test_failed_refresh_preserves_previous_index_and_retries(fresh_db, monkeypatch):
+    from services.db import EmbeddingPassage
+    t = store.create_task('검토')
+    h = store.add_history(t['id'], '해외 방문')
+    _index_all()
+    with db.SessionLocal() as s:
+        before = s.scalar(select(Embedding)).text_hash
+        passages_before = [(p.id, p.content, p.vector) for p in s.scalars(select(EmbeddingPassage))]
+    store.update_history(h['id'], content='보직 변경')
+    embed.scan()
+    original_post = embed.requests.post
+    monkeypatch.setattr(embed.requests, 'post', lambda *a, **k: FakeResp({'detail': 'down'}, 503))
+    with pytest.raises(embed.EmbedError):
+        embed.index_pending()
+    with db.SessionLocal() as s:
+        assert s.scalar(select(Embedding)).text_hash == before
+        assert [(p.id, p.content, p.vector) for p in s.scalars(select(EmbeddingPassage))] == passages_before
+    assert h['id'] in embed._stale['history']
+    monkeypatch.setattr(embed.requests, 'post', original_post)
+    assert embed.index_pending() == 1
+    assert embed.search('인사 발령')[0]['id'] == h['id']
+
+
+def test_legacy_vectors_remain_searchable_then_upgrade(fresh_db):
+    import numpy as np
+    from services.db import EmbeddingPassage
+    mid = _inbound('기존 자료', '보직 변경')
+    vector = np.array(_vec('보직 변경'), dtype=np.float32)
+    vector /= np.linalg.norm(vector)
+    with db.SessionLocal() as s:
+        s.add(Embedding(kind='inbox', item_id=mid, model=embed.model_name(), text_hash='legacy',
+                        dim=4, vector=vector.tobytes()))
+        s.commit()
+    assert embed.search('인사 발령', kinds=('inbox',))[0]['id'] == mid
+    assert embed.coverage()['inbox']['pending'] == 1
+    assert embed.index_pending() == 1
+    with db.SessionLocal() as s:
+        assert s.query(Embedding).count() == 1 and s.query(EmbeddingPassage).count() == 1
+    assert embed.coverage()['inbox']['pending'] == 0
+
+
+def test_deleted_source_is_hidden_before_scan_and_passages_are_removed(fresh_db):
+    from services.db import EmbeddingPassage
+    t = store.create_task('검토')
+    h = store.add_history(t['id'], '보직 변경')
+    _index_all()
+    assert embed.search('인사 발령')
+    store.delete_history(h['id'])
+    assert embed.search('인사 발령') == []
+    embed.scan()
+    with db.SessionLocal() as s:
+        assert s.query(Embedding).count() == s.query(EmbeddingPassage).count() == 0
+
+
+def test_bulk_builder_reads_existing_files_and_is_resumable(fresh_db, capsys):
+    from scripts import build_embeddings
+    t = store.create_task('검토')
+    ref = store.add_reference(t['id'], 'file', file_name='검토안.txt', file_bytes=('가' * 8000 + '보직 변경').encode())
+    assert build_embeddings.main(['--kinds', 'ref', '--batch-size', '1']) == 0
+    assert embed.search('인사 발령', kinds=('ref',))[0]['id'] == ref['id']
+    count = len(fresh_db)
+    assert build_embeddings.main(['--kinds', 'ref']) == 0
+    assert len(fresh_db) == count  # 같은 원본을 다시 API 로 보내지 않는다
+    capsys.readouterr()
+    assert build_embeddings.main(['--status', '--json']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['ref']['indexed'] == 1 and report['ref']['passages'] > 1
+
+
+def test_history_filters_are_applied_before_vector_candidate_limit(fresh_db):
+    t = store.create_task('검토')
+    for i in range(35):
+        store.add_history(t['id'], '보직 변경', author='이전 담당자', occurred_at='2020-01-01')
+    h = store.add_history(t['id'], '보직 변경', author='현재 담당자', entry_type='결정', occurred_at='2026-11-01')
+    _index_all()
+    found = embed.search('인사 발령', kinds=('history',), limit=1,
+                         filters={'date_from': '2026-01-01', 'author': '현재 담당자', 'entry_types': ['결정']})
+    assert [row['id'] for row in found] == [h['id']]
+
+
+def test_exact_body_match_survives_latest_200_cap(fresh_db):
+    t = store.create_task('조직개편')
+    h = store.add_history(t['id'], '조직개편 최종 승인 근거', title='조직개편 최종 승인', occurred_at='2020-01-01')
+    for i in range(205):
+        store.add_history(t['id'], f'일반 진행 메모 {i}', occurred_at='2026-11-01')
+    rows = store.search_history('조직개편')
+    assert len(rows) == 200 and rows[0]['id'] == h['id']
+
+
+def test_hybrid_ranking_surfaces_semantic_match_among_many_direct_hits(fresh_db, monkeypatch):
+    monkeypatch.setattr(embed, '_started', True)
+    import app  # noqa: F401
+    from pages.search import merge_results
+    rows = merge_results([{'id': i} for i in range(200)], [{'id': 999, 'score': 0.95}], [])
+    assert next(i for i, row in enumerate(rows) if row['id'] == 999) < 5
+
+
+def test_mail_glossary_and_literal_wildcards(fresh_db):
+    from services import glossary, mailbox
+    glossary.save_all([{'term': 'SAIT', 'synonyms': ['종기원']}])
+    mid = _inbound('SAIT 검토', '검토 보고')
+    literal = _inbound('v_2 검토', '진행률 50%')
+    assert [m['id'] for m in mailbox.list_mails(query='종기원')] == [mid]
+    assert [m['id'] for m in mailbox.list_mails(query='_')] == [literal]
+    t = store.create_task('검토')
+    h = store.add_history(t['id'], 'SAIT_v2 진행률 50%')
+    store.add_history(t['id'], 'SAIT 검토')
+    assert [row['id'] for row in store.search_history('_')] == [h['id']]
+    assert [row['id'] for row in store.search_history('sait_v2')] == [h['id']]
+
+
+def test_document_dates_apply_to_keyword_and_semantic_search(fresh_db):
+    from datetime import datetime
+    from services import doc_summary
+    from services.db import MailAttachment, Reference
+    old = _inbound('이전 자료', '자료 전달', mail_date='2020-01-01')
+    current = _inbound('최근 자료', '자료 전달', mail_date='2026-11-01')
+    with db.SessionLocal() as s:
+        s.add_all([MailAttachment(mail_id=mid, filename=f'예산{mid}.txt', doc_key=str(mid), text='예산 검토')
+                   for mid in (old, current)])
+        s.add_all([Reference(kind='note', title='예산', note='비용 검토', created_at=datetime(year, 1, 1))
+                   for year in (2020, 2026)])
+        s.commit()
+    _index_all()
+    docs = doc_summary.search('예산', date_from='2026-01-01')
+    assert len(docs) == 1 and docs[0]['mail_id'] == current
+    hits = embed.search('집행', kinds=('mail', 'ref'), filters={'date_from': '2026-01-01'})
+    assert len(hits) == 2 and {h['kind'] for h in hits} == {'mail', 'ref'}
+
+
+def test_change_during_api_call_is_not_published_as_current_index(fresh_db, monkeypatch):
+    from services.db import InboundMail
+    mid = _inbound('검토', '보직 변경')
+    post = embed.requests.post
+
+    def change_then_reply(*args, **kwargs):
+        with db.SessionLocal() as s:
+            s.get(InboundMail, mid).body = '해외 방문'
+            s.commit()
+        return post(*args, **kwargs)
+
+    monkeypatch.setattr(embed.requests, 'post', change_then_reply)
+    assert embed.index_pending() == 0
+    assert embed.coverage()['inbox']['pending'] == 1
+    monkeypatch.setattr(embed.requests, 'post', post)
+    assert embed.index_pending() == 1
+    assert embed.search('출장', kinds=('inbox',))[0]['id'] == mid
+
+
+def test_invalid_vector_does_not_replace_previous_index(fresh_db, monkeypatch):
+    _inbound('검토', '보직 변경')
+    monkeypatch.setattr(embed.requests, 'post', lambda *a, **k: FakeResp({'data': [{'index': 0, 'embedding': [0, 0, 0]}]}))
+    with pytest.raises(embed.EmbedError, match='유효하지 않은'):
+        embed.index_pending()
+    assert embed.status()['indexed'] == 0

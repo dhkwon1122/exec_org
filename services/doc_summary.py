@@ -95,6 +95,17 @@ def read_text(att_id: int) -> dict:
         return {'text': a.text or '', 'note': a.text_note or ''}
 
 
+def read_ref_text(ref_id: int) -> dict:
+    """기존 업로드 파일도 AI 호출 없이 본문만 추출한다 (일괄 검색 색인용)."""
+    with db.SessionLocal() as s:
+        r = s.get(Reference, ref_id)
+        if r is None or r.kind != 'file':
+            raise ValueError('참고 파일을 찾을 수 없습니다.')
+        _cached_text(s, r)
+        s.commit()
+        return {'text': r.text or '', 'note': r.text_note or ''}
+
+
 def read_mail(mail_id: int) -> int:
     """메일의 첨부 글자를 모두 뽑아 둔다(AI 없이) — 받자마자 문서 내용으로도 검색되게. 읽은 파일 수."""
     with db.SessionLocal() as s:
@@ -320,15 +331,19 @@ def get_ref_insight(ref_id: int) -> dict | None:
         return insight(r) if r is not None and r.kind == 'file' else None
 
 
-def search(query: str, limit: int = 30) -> list[dict]:
+def search(query: str, limit: int = 30, date_from: str = '', date_to: str = '') -> list[dict]:
     """파일 이름·요약·태그·본문에 검색어가 모두 들어 있는 첨부 — 같은 문서는 가장 최근 것 하나만."""
     terms = [a or b for a, b in re.findall(r'"([^"]+)"|(\S+)', query or '') if (a or b).strip()]
     if not terms:
         return []
-    from services import glossary  # 같은 말로도 찾는다
-    cond = [or_(*(col.ilike(f'%{w}%') for w in glossary.expand(t)
+    from services import glossary, store  # 같은 말로도 찾는다
+    cond = [or_(*(col.ilike(store.search_pattern(w), escape='\\') for w in glossary.expand(t)
                   for col in (MailAttachment.filename, MailAttachment.summary, MailAttachment.tags, MailAttachment.text)))
             for t in terms]
+    if date_from:
+        cond.append(InboundMail.mail_date >= date_from)
+    if date_to:
+        cond.append(InboundMail.mail_date <= date_to)
     with db.SessionLocal() as s:
         rows = s.execute(select(MailAttachment, InboundMail.subject, InboundMail.mail_date)
                          .join(InboundMail, InboundMail.id == MailAttachment.mail_id)

@@ -48,11 +48,11 @@ def layout(q: str = '', person: str = '', **_):
                               placeholder='검색어 (여러 단어는 모두 포함, "따옴표"는 구절 검색)'),
                 ], className='mb-2'),
                 html.Details([html.Summary('상세 검색 조건', className='composer-toggle'), dbc.Row([
-                    dbc.Col(dcc.Dropdown(id='s-types', multi=True, placeholder='유형 (전체)',
+                    dbc.Col(dcc.Dropdown(id='s-types', multi=True, placeholder='기록 유형 (전체)',
                                          options=store.ENTRY_TYPES + store.AUTO_ENTRY_TYPES), md=2),
-                    dbc.Col(dcc.Dropdown(id='s-person', placeholder='임원·리더', options=people_options(),
+                    dbc.Col(dcc.Dropdown(id='s-person', placeholder='기록 대상 임원·리더', options=people_options(),
                                          value=int(person) if str(person).isdigit() else None), md=2),
-                    dbc.Col(dcc.Dropdown(id='s-author', placeholder='작성자', options=store.history_authors()), md=2),
+                    dbc.Col(dcc.Dropdown(id='s-author', placeholder='기록 작성자', options=store.history_authors()), md=2),
                     dbc.Col(dbc.InputGroup([dbc.InputGroupText('부터'), dbc.Input(id='s-from', type='date')],
                                            size='sm'), md=2),
                     dbc.Col(dbc.InputGroup([dbc.InputGroupText('까지'), dbc.Input(id='s-to', type='date')],
@@ -118,7 +118,7 @@ def search(q, types, person_id, author, date_from, date_to, include_auto, semant
     filters = dict(entry_types=types or None, author=author or '', person_id=person_id,
                    date_from=date_from or '', date_to=date_to or '', include_auto=bool(include_auto))
     rows = store.search_history(q or '', **filters)
-    docs = doc_summary.search(q or '', limit=20) if terms else []
+    docs = doc_summary.search(q or '', limit=20, date_from=date_from or '', date_to=date_to or '') if terms else []
     # 받은 메일 — 업무에 연결하지 않았거나 처리 완료한 메일도 (제목·보낸 사람·본문)
     mails = mailbox.list_mails(query=q or '', limit=MAIL_LIMIT + 1, date_from=date_from or '',
                                date_to=date_to or '') if terms else []
@@ -145,7 +145,9 @@ def search(q, types, person_id, author, date_from, date_to, include_auto, semant
                          terms=terms, filters=filters)
     combined = merge_results(rows, similar, g['related'] if g else [])
     shown, page = ui.page_of(combined, page)
-    label = f"기록 {len(combined)}건 · 직접 일치 {len(rows)} · 의미 {len(similar)} · 연결 {len(g['related']) if g else 0}"
+    direct_ids = {h['id'] for h in rows}
+    semantic_added = sum(h['id'] not in direct_ids for h in similar)
+    label = f"기록 {len(combined)}건 · 직접 일치 {len(rows)} · 의미 {semantic_added} · 연결 {len(g['related']) if g else 0}"
     if len(rows) >= 200:
         label += ' (직접 일치 최대 200건)'
     label += ui.page_note(len(combined), page)
@@ -160,6 +162,7 @@ def search(q, types, person_id, author, date_from, date_to, include_auto, semant
                  + [dbc.Badge(reason, color='light', text_color='dark', className='border me-1')
                     for reason in h['match_reasons']], className='small mb-1'),
         ui.history_card(h, terms=terms, show_task=True, actions=False),
+        _matched_passage(h),
     ], className='mb-2') for h in shown])
     return ([sem_note, _mails_card(mails, terms) if mails and page == 1 else None, _docs_card(docs) if docs else None,
              cards], label, *ui.pager_state(len(combined)),
@@ -167,16 +170,21 @@ def search(q, types, person_id, author, date_from, date_to, include_auto, semant
 
 
 def merge_results(direct, semantic, related):
-    """직접 일치 → 의미 → 연결 순서. 같은 기록은 한 번만 표시하고 찾은 이유를 합친다."""
+    """키워드·의미 순위를 RRF 로 결합. 연결 결과는 약하게 반영하고 근거를 함께 보존한다."""
     found = {}
-    for rows, kind in ((direct, '검색 조건 일치'), (semantic, '뜻이 비슷함'), (related, '연결된 기록')):
-        for row in rows:
+    ranking = {}
+    for rows, kind, weight in ((direct, '검색 조건 일치', 1), (semantic, '뜻이 비슷함', 1),
+                                (related, '연결된 기록', 0.2)):
+        for rank, row in enumerate(rows, 1):
             item = found.setdefault(row['id'], {**row, 'match_reasons': []})
+            ranking[row['id']] = ranking.get(row['id'], 0) + weight / (20 + rank)
             reasons = [kind] + (row.get('why', [])[:3] if kind == '연결된 기록' else [])
             item['match_reasons'] += [reason for reason in reasons if reason not in item['match_reasons']]
             if kind == '뜻이 비슷함' and row.get('score') is not None:
                 item['similarity'] = row['score']  # 의미 검색 유사도 — 직접 일치로 먼저 들어온 기록에도 표시
-    return list(found.values())
+            if row.get('matched_passage'):
+                item['matched_passage'] = row['matched_passage']
+    return sorted(found.values(), key=lambda item: -ranking[item['id']])
 
 
 def _graph_side(g: dict | None):
@@ -206,14 +214,18 @@ def _graph_side(g: dict | None):
 
 
 def _semantic(q: str, filters: dict, shown: set[int], docs: list[dict]):
-    """키워드로 이미 나온 것은 빼고, 뜻이 가까운 이력(같은 거르기 조건)·메일 첨부·참고자료."""
-    hits = embed.search(q, limit=30)
+    """뜻이 가까운 기록·첨부·참고자료. 기록은 키워드 중복도 남겨 두 검색 순위를 결합한다."""
+    hits = embed.search(q, kinds=('history', 'mail', 'ref'), limit=30, filters=filters, with_passages=True)
     score = {(h['kind'], h['id']): h['score'] for h in hits}
-    hist_ids = [h['id'] for h in hits if h['kind'] == 'history' and h['id'] not in shown]
+    hist_ids = [h['id'] for h in hits if h['kind'] == 'history']
     similar = store.search_history('', ids=hist_ids, **filters) if hist_ids else []
-    similar = sorted(({**h, 'score': score[('history', h['id'])]} for h in similar), key=lambda h: -h['score'])
+    matches = {(h['kind'], h['id']): h for h in hits}
+    similar = sorted(({**h, 'score': score[('history', h['id'])],
+                       'matched_passage': matches[('history', h['id'])].get('passage', '')}
+                      for h in similar), key=lambda h: -h['score'])
     keys = {d['doc_key'] for d in docs}
-    sim_docs = [{**d, 'score': score[('mail', d['id'])]}
+    sim_docs = [{**d, 'score': score[('mail', d['id'])],
+                 'matched_passage': matches[('mail', d['id'])].get('passage', '')}
                 for d in doc_summary.attachments([h['id'] for h in hits if h['kind'] == 'mail'])
                 if d['doc_key'] not in keys][:10]
     sim_refs = []
@@ -222,7 +234,8 @@ def _semantic(q: str, filters: dict, shown: set[int], docs: list[dict]):
             r = store.get_reference(h['id'])
             if r:
                 task = store.get_task(r['task_id']) if r['task_id'] else None
-                sim_refs.append({**r, 'score': h['score'], 'task': {'id': task['id'], 'title': task['title']}
+                sim_refs.append({**r, 'score': h['score'], 'matched_passage': h.get('passage', ''),
+                                 'task': {'id': task['id'], 'title': task['title']}
                                  if task else None})
     return similar, sim_docs, sim_refs
 
@@ -246,6 +259,7 @@ def _similar_section(similar: list[dict], sim_docs: list[dict], sim_refs: list[d
             dcc.Link(f"{d['mail_date']} · {d['mail_subject'][:50]}", href=f"/inbox?mail={d['mail_id']}",
                      className='text-muted'),
             html.Div(d['summary'][:200], className='text-muted mt-1') if d['summary'] else None,
+            _matched_passage(d),
         ], className='small'))
     for r in sim_refs:
         items.append(dbc.ListGroupItem([
@@ -254,6 +268,7 @@ def _similar_section(similar: list[dict], sim_docs: list[dict], sim_refs: list[d
             ui.ref_target(r),
             html.Div(r['summary'] or r['content_summary'], className='text-muted mt-1')
             if r['summary'] or r['content_summary'] else None,
+            _matched_passage(r),
         ], className='small'))
     if items:
         parts += [html.Div('문서·자료', className='small fw-semibold text-muted mt-3 mb-1'), dbc.ListGroup(items)]
@@ -261,6 +276,12 @@ def _similar_section(similar: list[dict], sim_docs: list[dict], sim_refs: list[d
 
 
 MAIL_LIMIT = 10  # 이력 검색에 함께 보일 메일 수 — 더 많으면 받은 메일 화면의 검색으로
+
+
+def _matched_passage(row):
+    text = row.get('matched_passage')
+    return html.Details([html.Summary('관련 본문 보기'), html.Div(text, className='text-break',
+                         style={'whiteSpace': 'pre-wrap'})], className='small text-muted mt-1') if text else None
 
 
 def _mail_label(mails: list[dict]) -> str:
@@ -289,7 +310,8 @@ def _mails_card(mails: list[dict], terms: list[str]):
                 dbc.Badge(f"업무 {len(m['task_ids'])}", color='light', text_color='dark', className='border ms-1')
                 if m['task_ids'] else None,
             ]),
-            html.Div(mailbox.snippet(m['body'], terms), className='text-muted mt-1'),
+            html.Div(mailbox.snippet(m.get('matched_passage') or m['body'], terms), className='text-muted mt-1'),
+            _matched_passage(m),
         ], className='small') for m in shown], flush=True),
     ]), className='mb-3')
 

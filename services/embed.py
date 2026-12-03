@@ -11,8 +11,9 @@
   EMBED_TIMEOUT    초, 기본 120
   EMBED_MIN_SCORE  이 유사도(코사인, 0~1)보다 낮으면 결과에서 뺀다. 기본 0.45
 
-벡터는 embeddings 표에 (종류, id) 마다 하나씩, 만들 때 쓴 글의 sha256 과 함께 둔다. 글이 바뀌면(AI 요약이
-붙거나 고치면) 다시 만든다. 백그라운드(start)가 빠진 것부터 조금씩 채우고, 10분마다 바뀐 것을 찾는다.
+embeddings 표에 원본의 종류·id·모델·전체 글의 sha256 을, embedding_passages 표에 겹치는 본문 구간과
+벡터를 저장한다. 기존 한 벡터 색인도 검색하면서 구간 색인으로 갱신한다. 백그라운드는 빠진 것을 채우고
+10분마다 바뀐 것을 찾는다. 긴 원문의 변경도 전체 해시로 감지한다.
 """
 import fcntl
 import hashlib
@@ -20,19 +21,23 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 
 import numpy as np
 import requests
 from sqlalchemy import delete, func, or_, select
 
 from services import db
-from services.db import Embedding, HistoryEntry, InboundMail, MailAttachment, Reference, Task
+from services.db import Embedding, EmbeddingPassage, HistoryEntry, HistoryPerson, InboundMail, MailAttachment, Reference, Task
 
 log = logging.getLogger(__name__)
 
 KINDS = ('history', 'mail', 'ref', 'inbox')  # inbox = 받은 메일 본문 (mail 은 메일 첨부 문서)
-MAX_CHARS = 3000          # 한 항목에서 임베딩할 글자 (앞부분 — 제목·요약·키워드가 먼저 온다)
+MAX_CHARS = 3000          # 임베딩 API 입력 하나의 한도 (원문은 passages() 로 모두 나눈다)
+PASSAGE_CHARS = 1800      # 원문을 모두 읽되 문단 경계를 우선하고 인접 구간을 겹친다
+PASSAGE_OVERLAP = 200
+INDEX_VERSION = 'passages-v1'
 MAX_ITEMS = 32            # 한 번에 보내는 개수
 MAX_TOTAL_CHARS = 60000   # 한 번에 보내는 글자 (bge-embed 서버 한도 65536 안쪽)
 SCAN_SECONDS = 600        # 바뀐 글 찾기 간격
@@ -109,14 +114,34 @@ def embed(texts: list[str]) -> list[np.ndarray]:
             raise EmbedError(f'임베딩 응답 형식 오류: {resp.text[:200]}') from e
         if len(vecs) != len(chunk):
             raise EmbedError(f'임베딩 개수가 맞지 않습니다 ({len(vecs)}/{len(chunk)}).')
-        out += [v / (np.linalg.norm(v) or 1.0) for v in vecs]
+        if any(v.ndim != 1 or not len(v) or not np.isfinite(v).all() or np.linalg.norm(v) == 0 for v in vecs):
+            raise EmbedError('임베딩 응답에 유효하지 않은 벡터가 있습니다.')
+        if len({v.shape[0] for v in vecs + out}) > 1:
+            raise EmbedError('임베딩 응답의 벡터 차원이 서로 다릅니다.')
+        out += [v / np.linalg.norm(v) for v in vecs]
     return out
 
 
 # ── 무엇을 임베딩하나 ───────────────────────────────────────────────
 
 def _join(*parts) -> str:
-    return '\n'.join(p.strip() for p in parts if p and p.strip())[:MAX_CHARS]
+    return '\n'.join(p.strip() for p in parts if p and p.strip())
+
+
+def passages(text: str) -> list[tuple[int, str]]:
+    """(원문 오프셋, 구간). 앞부분·뒷부분 모두 포함하며 한 구간은 서버 한도보다 작다."""
+    out, start = [], 0
+    while start < len(text):
+        end = min(start + PASSAGE_CHARS, len(text))
+        if end < len(text):
+            boundary = text.rfind('\n', start + PASSAGE_CHARS // 2, end)
+            if boundary >= 0:
+                end = boundary + 1
+        out.append((start, text[start:end]))
+        if end == len(text):
+            break
+        start = end - PASSAGE_OVERLAP
+    return out or [(0, ' ')]
 
 
 def _history_text(h: HistoryEntry, task_title: str) -> str:
@@ -178,12 +203,14 @@ def _inbox_cond():
 
 
 def _hash(text: str) -> str:
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return hashlib.sha256((INDEX_VERSION + '\n' + text).encode('utf-8')).hexdigest()
 
 
 def _missing(s, kind: str, limit: int) -> list[int]:
     """아직 벡터가 없거나 다른 모델로 만든 항목 id — 최근 것부터."""
-    have = select(Embedding.item_id).where(Embedding.kind == kind, Embedding.model == model_name())
+    have = select(Embedding.item_id).where(Embedding.kind == kind, Embedding.model == model_name(),
+                                           select(EmbeddingPassage.id).where(
+                                               EmbeddingPassage.embedding_id == Embedding.id).exists())
     model = {'history': HistoryEntry, 'mail': MailAttachment, 'ref': Reference, 'inbox': InboundMail}[kind]
     q = select(model.id).where(model.id.notin_(have))
     if kind == 'history':
@@ -214,48 +241,106 @@ def scan(now: float | None = None) -> int:
                 s.execute(delete(Embedding).where(Embedding.kind == kind, Embedding.item_id.in_(gone)))
             changed = {i for i, t in current.items() if i in saved and saved[i] != _hash(t)}
             n += len(changed - _stale[kind])
+            _stale[kind].intersection_update(current)
             _stale[kind] |= changed
         s.commit()
     return n
 
 
-def index_pending(limit: int = MAX_ITEMS) -> int:
+@contextmanager
+def _index_lock():
+    """웹 백그라운드와 일괄 명령이 같은 원본을 동시에 교체하지 않도록 배치 단위로 잠근다."""
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    with open(os.path.join(db.DATA_DIR, '.embed_batch.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def index_pending(limit: int = MAX_ITEMS, kinds=KINDS) -> int:
+    with _index_lock():
+        return _index_pending(limit, kinds)
+
+
+def _index_pending(limit: int, kinds) -> int:
     """벡터가 없거나 글이 바뀐 항목을 limit 개까지 만든다. 만든 수 (EmbedError 는 그대로 올린다)."""
     with db.SessionLocal() as s:
         todo: list[tuple[str, int, str]] = []
-        for kind in KINDS:
+        for kind in kinds:
             room = limit - len(todo)
             if room <= 0:
                 break
             ids = list(_stale[kind])[:room]
             ids += [i for i in _missing(s, kind, room - len(ids)) if i not in ids] if room > len(ids) else []
             todo += [(kind, i, t) for i, t in _sources(s, kind, ids)] if ids else []
-            _stale[kind] -= set(ids)  # 사라졌거나 색인 대상이 아니게 된 것도 목록에서 뺀다
         if not todo:
+            for kind in kinds:
+                _stale[kind].intersection_update(i for i, _ in _sources(s, kind))
             return 0
-        vecs = embed([t for _, _, t in todo])
-        model, now = model_name(), datetime.now().replace(microsecond=0)
-        for (kind, i, t), v in zip(todo, vecs):
-            row = s.scalar(select(Embedding).where(Embedding.kind == kind, Embedding.item_id == i))
+    # API 대기 중 DB 연결을 점유하지 않는다. 실패하면 기존 벡터와 재시도 목록을 그대로 유지한다.
+    parts = [passages(t) for _, _, t in todo]
+    vecs = iter(embed([text for group in parts for _, text in group]))
+    completed = []
+    with db.SessionLocal() as s:
+        model, now = model_name(), datetime.now()
+        for (kind, i, t), group in zip(todo, parts):
+            vectors = [next(vecs) for _ in group]
+            current = dict(_sources(s, kind, [i])).get(i)
+            if current != t:  # 임베딩 중 바뀌거나 지워진 원문을 예전 벡터로 덮지 않는다
+                _stale[kind].add(i)
+                continue
+            row = s.scalar(select(Embedding).where(Embedding.kind == kind, Embedding.item_id == i).with_for_update())
+            v = vectors[0]
             if row is None:
-                row = Embedding(kind=kind, item_id=i)
+                row = Embedding(kind=kind, item_id=i, vector=v.astype(np.float32).tobytes())
                 s.add(row)
+                s.flush()
+            s.execute(delete(EmbeddingPassage).where(EmbeddingPassage.embedding_id == row.id))
             row.model, row.text_hash, row.dim, row.vector, row.updated_at = (
                 model, _hash(t), int(v.shape[0]), v.astype(np.float32).tobytes(), now)
+            s.add_all([EmbeddingPassage(embedding_id=row.id, position=position, start_offset=offset,
+                                       content=text, vector=vector.astype(np.float32).tobytes())
+                       for position, ((offset, text), vector) in enumerate(zip(group, vectors))])
+            completed.append((kind, i))
         s.commit()
+    for kind, i in completed:
+        _stale[kind].discard(i)
     _matrix.clear()
-    return len(todo)
+    return len(completed)
 
 
 def status() -> dict:
     """{'indexed': 벡터가 있는 수, 'total': 색인할 수} — 화면 표시용."""
     with db.SessionLocal() as s:
-        indexed = s.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model_name())) or 0
+        indexed = s.scalar(select(func.count()).select_from(Embedding).where(Embedding.model == model_name(),
+            select(EmbeddingPassage.id).where(EmbeddingPassage.embedding_id == Embedding.id).exists())) or 0
         total = (s.scalar(select(func.count()).select_from(HistoryEntry).where(*_hist_cond())) or 0) + \
                 (s.scalar(select(func.count()).select_from(MailAttachment).where(_mail_cond())) or 0) + \
                 (s.scalar(select(func.count()).select_from(Reference)) or 0) + \
                 (s.scalar(select(func.count()).select_from(InboundMail).where(*_inbox_cond())) or 0)
     return {'indexed': indexed, 'total': total}
+
+
+def coverage() -> dict:
+    """기존 데이터 일괄 색인 점검: 원본 수와 본문 구간 수, 본문을 읽지 못한 파일 수를 구분한다."""
+    out = {}
+    with db.SessionLocal() as s:
+        for kind in KINDS:
+            source_ids = _eligible(kind, {})
+            parents = select(Embedding.id).where(Embedding.kind == kind, Embedding.model == model_name(),
+                                                  Embedding.item_id.in_(source_ids))
+            ready = parents.where(select(EmbeddingPassage.id).where(
+                EmbeddingPassage.embedding_id == Embedding.id).exists())
+            total = s.scalar(select(func.count()).select_from(source_ids.subquery()))
+            current = dict(_sources(s, kind))
+            indexed = sum(current.get(i) is not None and _hash(current[i]) == text_hash for i, text_hash in
+                          s.execute(select(Embedding.item_id, Embedding.text_hash).where(Embedding.id.in_(ready))))
+            count = s.scalar(select(func.count()).select_from(EmbeddingPassage).where(
+                EmbeddingPassage.embedding_id.in_(parents)))
+            out[kind] = {'total': total, 'indexed': indexed, 'pending': total - indexed, 'passages': count}
+        out['files_without_text'] = sum(s.scalar(select(func.count()).select_from(model).where(
+            func.coalesce(model.text, '') == '', *([model.kind == 'file'] if model is Reference else []))) or 0
+            for model in (Reference, MailAttachment))
+    return out
 
 
 def _state_file() -> str:
@@ -304,49 +389,119 @@ _queries: dict[str, np.ndarray] = {}
 
 def _load(s, kind: str):
     model = model_name()
-    key = s.execute(select(func.count(), func.max(Embedding.updated_at), func.max(Embedding.id))
-                    .where(Embedding.kind == kind, Embedding.model == model)).one()
-    key = tuple(key)
+    cond = (Embedding.kind == kind, Embedding.model == model)
+    parents = s.execute(select(func.count(), func.max(Embedding.updated_at), func.max(Embedding.id))
+                        .where(*cond)).one()
+    children = s.execute(select(func.count(), func.max(EmbeddingPassage.id)).join(
+        Embedding, Embedding.id == EmbeddingPassage.embedding_id).where(*cond)).one()
+    key = (str(s.get_bind().url), model, *parents, *children)
     cached = _matrix.get(kind)
     if cached and cached[0] == key:
-        return cached[1], cached[2]
-    rows = s.execute(select(Embedding.item_id, Embedding.vector).where(
-        Embedding.kind == kind, Embedding.model == model)).all()
-    vecs = [np.frombuffer(v, dtype=np.float32) for _, v in rows]
+        return cached[1:]
+    rows = list(s.execute(select(Embedding.item_id, EmbeddingPassage.vector, EmbeddingPassage.id)
+                          .join(EmbeddingPassage, EmbeddingPassage.embedding_id == Embedding.id).where(*cond)))
+    # 기존 색인이 남아 있는 동안에도 검색 가능. 백그라운드는 구간 없는 항목부터 재색인한다.
+    legacy = s.execute(select(Embedding.item_id, Embedding.vector).where(*cond, ~select(
+        EmbeddingPassage.id).where(EmbeddingPassage.embedding_id == Embedding.id).exists()))
+    rows += [(i, vector, 0) for i, vector in legacy]
+    vecs = [np.frombuffer(v, dtype=np.float32) for _, v, _ in rows]
     dims = {v.shape[0] for v in vecs}
     if len(dims) > 1:  # 섞여 있으면 가장 많은 차원만
         dim = max(dims, key=lambda d: sum(1 for v in vecs if v.shape[0] == d))
         rows, vecs = zip(*[(r, v) for r, v in zip(rows, vecs) if v.shape[0] == dim]) if vecs else ([], [])
     ids = np.asarray([r[0] for r in rows], dtype=np.int64)
+    passage_ids = np.asarray([r[2] for r in rows], dtype=np.int64)
     mat = np.vstack(vecs) if len(vecs) else np.zeros((0, 1), dtype=np.float32)
-    _matrix[kind] = (key, ids, mat)
-    return ids, mat
+    _matrix[kind] = (key, ids, mat, passage_ids)
+    return ids, mat, passage_ids
 
 
 def _query_vector(query: str) -> np.ndarray:
-    q = query.strip()
+    q = (_cfg()[0], model_name(), query.strip())
     if q not in _queries:
         if len(_queries) > 200:
             _queries.clear()
-        _queries[q] = embed([q])[0]
+        _queries[q] = embed([query.strip()])[0]
     return _queries[q]
 
 
-def search(query: str, kinds=KINDS, limit: int = 30, threshold: float | None = None) -> list[dict]:
+def _eligible(kind: str, filters: dict):
+    """현재 원본과 검색 조건을 먼저 적용한다. 상위 후보를 자른 뒤 필터링하지 않는다."""
+    if kind == 'history':
+        from services import store
+        q = select(HistoryEntry.id).where(*_hist_cond())
+        if filters.get('entry_types'):
+            q = q.where(HistoryEntry.entry_type.in_(filters['entry_types']))
+        if filters.get('author'):
+            q = q.where(HistoryEntry.author == filters['author'])
+        if filters.get('person_id') is not None:
+            q = q.where(HistoryEntry.id.in_(select(HistoryPerson.history_id).where(
+                HistoryPerson.person_id == filters['person_id'])))
+        if filters.get('task_id') is not None:
+            q = q.where(store._history_of_task(filters['task_id']))
+        date_col = HistoryEntry.occurred_at
+    elif kind == 'mail':
+        q = select(MailAttachment.id).join(InboundMail, InboundMail.id == MailAttachment.mail_id).where(
+            _mail_cond(), InboundMail.status != 'skipped')
+        date_col = InboundMail.mail_date
+    elif kind == 'inbox':
+        q = select(InboundMail.id).where(*_inbox_cond())
+        date_col = InboundMail.mail_date
+        if filters.get('status'):
+            q = q.where(InboundMail.status.in_(filters['status']))
+    else:
+        q = select(Reference.id)
+        date_col = Reference.created_at
+        if filters.get('reference_kind'):
+            q = q.where(Reference.kind == filters['reference_kind'])
+    for key, op in (('date_from', 'from'), ('date_to', 'to')):
+        value = filters.get(key)
+        if not value:
+            continue
+        if kind in ('mail', 'inbox'):
+            q = q.where(date_col >= value) if op == 'from' else q.where(date_col <= value)
+        else:
+            date = datetime.fromisoformat(value)
+            q = q.where(date_col >= date) if op == 'from' else q.where(date_col < date + timedelta(days=1))
+    return q
+
+
+def search(query: str, kinds=KINDS, limit: int = 30, threshold: float | None = None,
+           filters: dict | None = None, exclude: dict | None = None, with_passages: bool = False) -> list[dict]:
     """검색어와 뜻이 가까운 항목 — [{'kind', 'id', 'score'}] 높은 순. 설정이 없으면 []. 실패하면 EmbedError."""
-    if not is_configured() or not (query or '').strip():
+    if not is_configured() or not (query or '').strip() or limit <= 0:
         return []
     qv = _query_vector(query)
     cut = min_score() if threshold is None else threshold
     out = []
     with db.SessionLocal() as s:
         for kind in kinds:
-            ids, mat = _load(s, kind)
+            ids, mat, passage_ids = _load(s, kind)
             if not len(ids) or mat.shape[1] != qv.shape[0]:
                 continue
-            scores = mat @ qv
-            top = np.argsort(-scores)[:limit]
-            out += [{'kind': kind, 'id': int(ids[i]), 'score': float(scores[i])} for i in top if scores[i] >= cut]
+            eligible = list(s.scalars(_eligible(kind, filters or {})))
+            mask = np.isin(ids, eligible) & ~np.isin(ids, list((exclude or {}).get(kind, ())))
+            indices = np.flatnonzero(mask)
+            if not len(indices):
+                continue
+            scores = mat[indices] @ qv
+            # 긴 문서의 여러 구간이 상위 결과를 독점하지 않도록 원본별 최고 점수로 먼저 묶는다.
+            best = {}
+            for pos in np.argsort(-scores, kind='stable'):
+                index, score = indices[pos], float(scores[pos])
+                if score < cut:
+                    break
+                item_id = int(ids[index])
+                if item_id in best:
+                    continue
+                hit = {'kind': kind, 'id': item_id, 'score': score}
+                if with_passages and passage_ids[index]:
+                    part = s.get(EmbeddingPassage, int(passage_ids[index]))
+                    hit.update(passage=part.content, passage_offset=part.start_offset, passage_position=part.position)
+                best[item_id] = hit
+                if len(best) == limit:
+                    break
+            out += best.values()
     return sorted(out, key=lambda d: -d['score'])[:limit * len(kinds)]
 
 

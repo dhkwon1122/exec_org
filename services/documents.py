@@ -411,7 +411,9 @@ def similar(query: str, kind: str = '', skip_keys=(), skip_refs=(), limit: int =
     kinds = (('mail',) if kind == 'mail' else ('mail', 'ref')) if want_docs else ('ref',)
     if not (want_docs or want_refs):
         return [], []
-    hits = embed.search(query, kinds=kinds, limit=30)
+    hits = embed.search(query, kinds=kinds, limit=30,
+                        filters={'reference_kind': kind} if kind in ('file', 'link', 'note') else None,
+                        exclude={'ref': set(skip_refs)}, with_passages=True)
     if not hits:
         return [], []
     mail_ids = [h['id'] for h in hits if h['kind'] == 'mail']
