@@ -2,6 +2,7 @@
 표 칸은 services/leaders.py STATUS_COLUMNS. 칸을 고치면 저장되고 불러오기를 다시 해도 유지된다(과제구분 등).
 '상세'를 누르면 임원과 같은 화면(/people/<id>)에서 기록·경력·평가·리더십진단을 본다.
 엑셀 내보내기는 늘 전체 명단 — 화면의 칸이 기본, 칸·시트를 골라 더해 내려받거나 메일에 첨부한다."""
+import logging
 from datetime import date
 
 import dash
@@ -482,21 +483,22 @@ def save_edit(_ts, rows, prev, day, columns, n):
 _MARKS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
 
 
-def _field(c: str, v: str, live: bool, sait: dict):
+def _field(c: str, v: str, live: bool, sait: dict, i: int = 0, seen: list[str] | None = None):
+    """줄 고치기 칸 하나 — 모두 글자 입력 칸이고, 고를 수 있는 보기(이 칸에 쓰인 값·기본 보기)를 함께 띄운다
+    (목록에 없는 값도 그대로 적을 수 있게)."""
     fid = {'type': 'le-f', 'col': c}
-    if c in _MARKS:
-        ctl = dbc.Select(id=fid, size='sm', value=v or '', options=[{'label': '(빈칸)', 'value': ''}, {'label': 'O', 'value': 'O'}])
-    elif c == '직책구분':
-        ctl = dbc.Select(id=fid, size='sm', value=v or '', options=[{'label': '(빈칸)', 'value': ''}]
-                         + [{'label': k, 'value': k} for k in leaders.KIND_ORDER])
-    elif c == '보직 수행시작일':
-        ctl = dbc.Input(id=fid, size='sm', type='date', value=leaders.norm_start_date(v) if v else '')
-    else:
-        ctl = dbc.Input(id=fid, size='sm', value=v or '', autoComplete='off',
-                        placeholder=f"SAIT 값: {sait.get(c) or '(없음)'}" if live and c in sait else '')
+    preset = ['O'] if c in _MARKS else list(leaders.KIND_ORDER) if c == '직책구분' else []
+    opts = list(dict.fromkeys(preset + [x for x in seen or [] if x]))[:40]
+    dl = f'le-dl-{i}'
+    hint = ("SAIT 값: " + (sait.get(c) or '(없음)')) if live and c in sait else \
+        'YYYY-MM-DD (2023.3.1 · 20230301 도 됨)' if c == '보직 수행시작일' else ('고르거나 직접 적기' if opts else '')
+    ctl = dbc.Input(id=fid, size='sm', value=v or '', autoComplete='off', placeholder=hint,
+                    **({'list': dl} if opts else {}))
     note = (html.Div(f"SAIT 값: {sait.get(c) or '(없음)'} — 비우면 SAIT 값으로", className='text-muted',
                      style={'fontSize': '0.72rem'}) if live and c in sait else None)
-    return dbc.Col([dbc.Label(c, className='small mb-0'), ctl, note], md=4, className='mb-2')
+    return dbc.Col([dbc.Label(leaders.label(c), className='small mb-0'), ctl,
+                    html.Datalist([html.Option(value=x) for x in opts], id=dl) if opts else None, note],
+                   md=4, className='mb-2')
 
 
 @callback(Output('le-modal', 'is_open'), Output('le-head', 'children'), Output('le-hint', 'children'),
@@ -519,7 +521,9 @@ def open_row_editor(cell, view, rows, columns, day):
     locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
     cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META and c['id'] not in locked]
     sait = leaders.sait_values(int(row['id'])) if live and str(row['id']).isdigit() else {}
-    body = dbc.Row([_field(c, str(row.get(c) or ''), live, sait) for c in cols], className='g-2')
+    seen = {c: sorted({str(r.get(c) or '').strip() for r in rows or []} - {''}) for c in cols}  # 이 칸에 쓰인 값
+    body = dbc.Row([_field(c, str(row.get(c) or ''), live, sait, i, seen.get(c)) for i, c in enumerate(cols)],
+                   className='g-2')
     when = '오늘 기준' if live else f'{day} 기준'
     hint = f'{when} 명단의 이 줄을 고칩니다. 바뀐 칸만 저장합니다' + ('.' if live else ' (이 기준일 버전에만).')
     return True, f"{row.get('성명') or ''} 고치기", hint, body, row['id'], False, None
@@ -897,6 +901,9 @@ def rename(n, col, new, opts, picked, r):
         key = leaders.rename_column(col or '', new or '')
     except ValueError as e:
         return str(e), True, nu, nu, 'warning', nu, nu
+    except Exception as e:  # noqa: BLE001 — 멈춘 것처럼 보이지 않게 까닭을 보여 준다
+        logging.getLogger(__name__).exception('칸 이름 바꾸기 실패 %s → %s', col, new)
+        return f'칸 이름을 바꾸지 못했습니다: {type(e).__name__}: {str(e)[:200]}', True, nu, nu, 'danger', nu, nu
     if col in leaders.STATUS_COLUMNS:
         return f"'{col}' 칸을 '{leaders.label(col)}'(으)로 보이게 했습니다.", True, (r or 0) + 1, '', 'success', nu, nu
     opts = [{'label': key if o['value'] == col else o['label'], 'value': key if o['value'] == col else o['value']}
