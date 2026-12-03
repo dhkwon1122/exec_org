@@ -660,3 +660,30 @@ def test_version_overwrite_value_by_value():
     got = leader_versions.get('2026-03-01')['rows']
     assert [r['성명'] for r in got] == ['가리더', '새사람', '나리더'] and v['count'] == 3
     assert (got[0]['CL'], got[0]['과제구분']) == ('CL3', '선행')
+
+
+def test_rename_columns(tmp_path, monkeypatch):
+    from services import excel_import, leader_versions, leaders, store
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    # 기본 칸 — 보이는 이름만
+    leaders.rename_column('과제구분', '과제 유형')
+    assert leaders.label('과제구분') == '과제 유형' and leaders.column_of('과제 유형') == '과제구분'
+    assert excel_import.rule_match('과제 유형', [], 'leader') == 'status:과제구분'  # 바꾼 이름으로 올려도
+    assert excel_import.rule_match('과제구분', [], 'leader') == 'status:과제구분'  # 원래 이름도
+    leaders.rename_column('과제구분', '과제구분')  # 원래 이름으로 되돌리기
+    assert leaders.labels() == {}
+    # 더한 칸 — 이름 자체를 바꾸고 오늘 값·버전 값도 옮긴다
+    leader_versions.set_columns('', ['성명', '승진예정'])
+    leaders.save_status(a['id'], '승진예정', '상무')
+    leader_versions.save('2026-03-01')
+    leaders.rename_column('승진예정', '승진 예정')
+    assert leaders.live_columns() == ['성명', '승진 예정']
+    row = next(r for r in leaders.list_status() if r['id'] == a['id'])
+    assert row['승진 예정'] == '상무' and '승진예정' not in row
+    v = leader_versions.get('2026-03-01')
+    assert v['columns'] == ['성명', '승진 예정'] and v['rows'][0]['승진 예정'] == '상무'
+    with pytest.raises(ValueError, match='이미 있습니다'):
+        leaders.rename_column('승진 예정', 'Platform')
+    with pytest.raises(ValueError, match='찾을 수 없습니다'):
+        leaders.rename_column('없는칸', '새칸')
