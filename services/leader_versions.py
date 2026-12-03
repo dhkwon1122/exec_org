@@ -245,12 +245,72 @@ def read_upload(table: dict) -> dict:
             'skipped': skipped}
 
 
-def replace_from_upload(day: str, upload: dict, by: str = '', note: str = '엑셀 업로드') -> dict:
-    """기준일 버전을 올린 엑셀 내용으로 덮어쓴다 (명단·칸·순서 모두 엑셀대로). 보직 수행기간은 기준일로 다시 계산."""
+_CELL_SKIP = ('person_id', 'role', '보직 수행기간')
+
+
+def _summary_of(r: dict) -> str:
+    return ' · '.join(str(r.get(c)) for c in ('직책구분', '부서명', 'CL') if r.get(c))
+
+
+def cell_changes(old_rows: list[dict], new_rows: list[dict], columns: list[str]) -> list[dict]:
+    """지금 명단 → 올린 명단의 바뀜을 값 하나하나로 (components/change_review.py). 올린 칸(columns)만 비교한다 —
+    엑셀에 없는 칸은 건드리지 않음. key: '<줄>|<칸>', 새 사람 '<줄>|__add', 빠지는 사람 '<줄>|__remove'."""
+    from components.change_review import kind_of
+    before = {row_key(r): r for r in old_rows or []}
+    after = {row_key(r): r for r in new_rows or []}
+    cols = [c for c in columns or [] if c not in _CELL_SKIP]
+    out = []
+    for k, r in after.items():
+        if k not in before:
+            out.append({'key': f'{k}|__add', 'kind': '새 사람', 'name': r.get('성명') or '', 'column': '(명단에 넣기)',
+                        'old': '', 'new': _summary_of(r)})
+            continue
+        for c in cols:
+            a, b = str(before[k].get(c) or '').strip(), str(r.get(c) or '').strip()
+            if a != b:
+                out.append({'key': f'{k}|{c}', 'kind': kind_of(a, b), 'name': r.get('성명') or before[k].get('성명') or '',
+                            'column': c, 'old': a, 'new': b})
+    for k, r in before.items():
+        if k not in after:
+            out.append({'key': f'{k}|__remove', 'kind': '빠지는 사람', 'name': r.get('성명') or '',
+                        'column': '(명단에서 빼기)', 'old': _summary_of(r), 'new': ''})
+    return out
+
+
+def apply_changes(old_rows: list[dict], new_rows: list[dict], columns: list[str], skip=None) -> list[dict]:
+    """고른 바뀜만 반영한 명단 — 순서는 올린 엑셀대로, 빼지 않기로 한 사람은 그 뒤에 원래 순서로."""
+    skip = set(skip or [])
+    before = {row_key(r): r for r in old_rows or []}
+    cols = [c for c in columns or [] if c not in _CELL_SKIP]
+    out, seen = [], set()
+    for r in new_rows or []:
+        k = row_key(r)
+        seen.add(k)
+        if k not in before:
+            if f'{k}|__add' not in skip:
+                out.append(dict(r))
+            continue
+        row = dict(before[k])
+        for c in cols:
+            if f'{k}|{c}' not in skip:
+                row[c] = r.get(c, '')
+        if not row.get('person_id') and r.get('person_id'):
+            row['person_id'], row['role'] = r['person_id'], r.get('role', '')
+        out.append(row)
+    out += [dict(r) for k, r in before.items() if k not in seen and f'{k}|__remove' in skip]
+    return out
+
+
+def replace_from_upload(day: str, upload: dict, by: str = '', note: str = '엑셀 업로드', skip=None) -> dict:
+    """기준일 버전을 올린 엑셀 내용으로 덮어쓴다 (명단·칸·순서 엑셀대로). skip: 반영에서 뺄 바뀜 key (cell_changes).
+    엑셀에 없는 칸은 지금 값 그대로. 보직 수행기간은 기준일로 다시 계산."""
     day = _check_date(day)
-    rows = [_with_tenure(r, day) for r in upload.get('rows') or []]
-    if not rows:
+    if not upload.get('rows'):
         raise ValueError('올린 엑셀에 명단이 없습니다.')
+    current, _ = rows_for(day)
+    rows = [_with_tenure(r, day) for r in apply_changes(current, upload['rows'], upload.get('columns'), skip)]
+    if not rows:
+        raise ValueError('반영하면 명단이 비게 됩니다 — 빠지는 사람 중 남길 사람을 체크 해제하세요.')
     return save(day, by=by, note=note, rows=rows, columns=upload.get('columns'))
 
 

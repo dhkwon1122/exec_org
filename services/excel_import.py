@@ -389,16 +389,20 @@ def exclude_columns(targets: list[str], use: list | None) -> list[str]:
 
 
 def run(table: dict, targets: list[str], create_missing: bool = False, apply: bool = False,
-        by: str = '', role: str = 'exec') -> dict:
+        by: str = '', role: str = 'exec', skip=None) -> dict:
     """apply=False 면 미리보기(DB 변경 없음), True 면 반영. 결과 요약을 돌려준다.
-    role='leader' 면 새로 추가하는 사람은 리더로, status:<칸> 은 리더급 현황 고친 값으로."""
+    role='leader' 면 새로 추가하는 사람은 리더로, status:<칸> 은 리더급 현황 고친 값으로.
+    결과 'cells' = 바뀌는 값 하나하나 [{'key','kind','name','column','old','new'}] (components/change_review.py).
+    skip: 반영에서 뺄 key — '<행>:<칸>' 은 그 값만, '<행>:__new' 는 새 사람 추가를 뺀다(그 행 전체)."""
+    from components.change_review import kind_of
+    skip = set(skip or [])
     headers, rows = table['headers'], table['rows']
     parsed = [parse_target(t) for t in targets]
     key_sid = next((i for i, p in enumerate(parsed) if p == ('key', 'source_id')), None)
     key_name = next((i for i, p in enumerate(parsed) if p == ('key', 'name')), None)
     if key_sid is None and key_name is None:
         raise ImportError_('사람을 찾을 열(사번 또는 성명)이 없습니다 — 한 열을 "사번" 또는 "성명"으로 맞추세요.')
-    result = {'rows': len(rows), 'matched': 0, 'created': [], 'promoted': [], 'unmatched': [], 'ambiguous': [],
+    result = {'rows': len(rows), 'matched': 0, 'created': [], 'promoted': [], 'unmatched': [], 'ambiguous': [], 'cells': [],
               'changes': {target_label(t): 0 for t, p in zip(targets, parsed) if p[0] not in ('ignore', 'key')}}
     with db.SessionLocal() as s:
         people = list(s.scalars(select(Person)))
@@ -406,7 +410,7 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
         by_name: dict[str, list[Person]] = {}
         for p in people:
             by_name.setdefault(p.name, []).append(p)
-        for r in rows:
+        for ri, r in enumerate(rows):
             # 엑셀이 숫자로 읽어 앞자리 0 을 지운 사번도 8자리로 (People in SAIT 와 같게)
             sid = store.norm_sid(r[key_sid]) if key_sid is not None else ''
             name = r[key_name].strip() if key_name is not None else ''
@@ -419,6 +423,10 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                 p = cands[0] if cands else None
             if p is None:
                 if create_missing and name:
+                    result['cells'].append({'key': f'{ri}:__new', 'kind': '새 사람', 'name': name, 'column': '(새로 추가)',
+                                            'old': '', 'new': sid or name})
+                    if f'{ri}:__new' in skip:  # 새 사람을 넣지 않기로 — 그 행은 건너뛴다
+                        continue
                     p = Person(name=name, source_id=sid, position='', org='', aliases='', note='',
                                role='leader' if role == 'leader' else '')
                     if apply:
@@ -442,24 +450,29 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                 if not v or pt[0] in ('ignore', 'key'):
                     continue
                 label = target_label(t)
-                changed = False
+                key = f'{ri}:{t}'
+                go = apply and key not in skip  # 체크를 푼 값은 반영하지 않는다
+                changed, old_v, new_v = False, '', v
                 if pt[0] == 'field':
                     nv = _field_value(pt[1], v)
-                    changed = (getattr(p, pt[1]) or '') != nv
-                    if changed and apply:
+                    old_v, new_v = getattr(p, pt[1]) or '', nv
+                    changed = old_v != nv
+                    if changed and go:
                         setattr(p, pt[1], nv)
                 elif pt[0] == 'eval':
                     cur = s.scalar(select(PersonEvaluation.grade).where(
                         PersonEvaluation.person_id == p.id, PersonEvaluation.year == pt[2],
                         PersonEvaluation.kind == pt[1])) if p.id else None
+                    old_v, new_v = cur or '', v[:50]
                     changed = cur != v[:50]
-                    if changed and apply:
+                    if changed and go:
                         profile.upsert_evaluation(s, p.id, pt[2], pt[1], v[:50], source='excel')
                 elif pt[0] == 'attr':
                     cur = s.scalar(select(PersonAttribute.value).where(
                         PersonAttribute.person_id == p.id, PersonAttribute.name == pt[1])) if p.id else None
+                    old_v = cur or ''
                     changed = cur != v
-                    if changed and apply:
+                    if changed and go:
                         profile.upsert_attribute(s, p.id, pt[1], v)
                 elif pt[0] == 'status':
                     from services.leaders import _loads, _status_of
@@ -467,8 +480,9 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                     if pt[1] == '보직 수행시작일':
                         from services.leaders import norm_start_date
                         v = norm_start_date(v)
-                    changed = _status_of(p)[0][pt[1]] != v  # 표에 보이는 값과 같으면 그대로 (양식을 그대로 올려도 0건)
-                    if changed and apply:
+                    old_v, new_v = _status_of(p)[0].get(pt[1], ''), v
+                    changed = old_v != v  # 표에 보이는 값과 같으면 그대로 (양식을 그대로 올려도 0건)
+                    if changed and go:
                         if v == str(info.get(pt[1], '') or ''):
                             manual.pop(pt[1], None)
                         else:
@@ -478,12 +492,16 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                     cur = [(h.date or '', h.text) for h in s.scalars(
                         select(PersonHighlight).where(PersonHighlight.person_id == p.id)
                         .order_by(PersonHighlight.sort, PersonHighlight.id))] if p.id else None
+                    old_v = '\n'.join(f'{d} {x}'.strip() for d, x in cur or [])
                     changed = cur != [(h['date'], h['text'][:500]) for h in _sorted_lines(v)]
-                    if changed and apply:
+                    if changed and go:
                         s.flush()
                         _replace_highlights(s, p.id, v)
                 if changed:
-                    result['changes'][label] += 1
+                    result['cells'].append({'key': key, 'kind': kind_of(old_v, new_v), 'name': p.name,
+                                            'column': label, 'old': str(old_v), 'new': str(new_v)})
+                    if key not in skip:
+                        result['changes'][label] += 1
         fresh = [sid for sid, p in by_sid.items() if p.role == 'leader' and not p.leader_info]
         if apply:
             s.commit()

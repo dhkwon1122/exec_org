@@ -8,7 +8,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
 
-from components import ui
+from components import change_review, ui
 from services import auth, leader_sync, leader_versions, leaders
 
 dash.register_page(__name__, path='/leaders', name='리더', title='업무 기록 · 리더')
@@ -16,7 +16,7 @@ dash.register_page(__name__, path='/leaders', name='리더', title='업무 기�
 _LINK = '상세'
 _EDIT = 'edit'  # 줄 맨 앞 ✎ — 누르면 줄 고치기 창
 _ROW_META = (_LINK, _EDIT, 'id', 'former', 'ov')
-_PLAN_KINDS = [('add', '새 리더'), ('set', '바뀐 정보'), ('former', '지난 리더로 (리더급에서 빠짐)'),
+_PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에서 빠짐)'),
                ('extras', '경력·발령 · 평가 · 리더십진단')]
 
 
@@ -91,6 +91,9 @@ def layout(**_):
                 *[html.Div([html.Div(id=f'lp-title-{k}', className='fw-semibold small mb-1'),
                             dbc.Checklist(id=f'lp-{k}', options=[], value=[], className='small ms-2')],
                            id=f'lp-group-{k}', className='mb-3') for k, _ in _PLAN_KINDS],
+                html.Div('바뀐 정보 — 값마다', className='fw-semibold small mb-1'),
+                change_review.editor('lp-cells', hint='People in SAIT 값으로 바뀌는 칸입니다. 체크한 값만 반영하고, 체크를 풀면 '
+                                                      '지금 값 그대로 두었다가 다음 불러오기 때 다시 보여 줍니다. 머리 아래 칸에 글자를 넣으면 거릅니다.'),
             ]),
             dbc.ModalFooter([
                 html.Span('고른 것만 반영합니다. 고르지 않은 것은 지금 값 그대로 두고, 다음 불러오기 때 다시 제안합니다.',
@@ -98,7 +101,7 @@ def layout(**_):
                 dbc.Button('취소', id='lp-cancel', color='secondary', outline=True),
                 dbc.Button('선택 반영', id='lp-apply', color='primary'),
             ]),
-        ], id='lp-modal', is_open=False, size='lg', scrollable=True),
+        ], id='lp-modal', is_open=False, size='xl', scrollable=True),
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('리더 직접 추가')),
             dbc.ModalBody([
@@ -161,6 +164,7 @@ def layout(**_):
                            style={'borderStyle': 'dashed', 'cursor': 'pointer'}),
                 dcc.Store(id='ld-up-data'),
                 html.Div(id='ld-up-preview', className='small mt-2'),
+                change_review.editor('ld-up-cells'),
                 html.Div([
                     dbc.Button('덮어쓰기', id='ld-up-apply', size='sm', color='danger', className='me-2'),
                     dbc.Button('취소', id='ld-up-cancel', size='sm', color='secondary', outline=True),
@@ -587,29 +591,32 @@ def move_rows(_u, _d, _r, ids, day, q, former, n):
           Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
           Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
           Output('ld-ver-upload', 'contents'),
+          *change_review.outputs('ld-up-cells'),
           Input('ld-ver-upload', 'contents'), Input('ld-up-apply', 'n_clicks'), Input('ld-up-cancel', 'n_clicks'),
           Input('ld-date', 'value'),
           State('ld-ver-upload', 'filename'), State('ld-up-data', 'data'), State('ld-refresh', 'data'),
+          State('ld-up-cells', 'data'), State('ld-up-cells', 'selected_row_ids'),
           prevent_initial_call=True)
-def upload_version(contents, _a, _c, day, filename, data, r):
-    """기준일 명단을 엑셀로 덮어쓰기 — 올리면 먼저 무엇이 바뀔지 보여 주고, '덮어쓰기'를 눌러야 바꾼다."""
+def upload_version(contents, _a, _c, day, filename, data, r, cells, picked):
+    """기준일 명단을 엑셀로 덮어쓰기 — 올리면 바뀌는 값을 하나하나 보여 주고(체크를 풀면 반영에서 뺌),
+    '덮어쓰기'를 눌러야 바꾼다."""
     nu, hide = no_update, {'display': 'none'}
+    clear = change_review.CLEAR
     trig = ctx.triggered_id
     if trig in ('ld-up-cancel', 'ld-date'):
-        return None, '', hide, nu, nu, nu, nu, None
+        return (None, '', hide, nu, nu, nu, nu, None, *clear)
     if trig == 'ld-ver-upload':
         if not contents or _is_today(day):
-            return (nu,) * 8
+            return (nu,) * 13
         from services import excel_import
         try:
             up = leader_versions.read_upload(excel_import.parse_upload(contents, filename or ''))
         except (excel_import.ImportError_, ValueError) as e:
-            return None, html.Div(str(e), className='text-danger'), hide, nu, nu, nu, nu, None
+            return (None, html.Div(str(e), className='text-danger'), hide, nu, nu, nu, nu, None, *clear)
         rows, _ = leader_versions.rows_for(day)
-        d = leader_versions.diff(rows, up['rows'])
+        changes = leader_versions.cell_changes(rows, up['rows'], up['columns'])
         lines = [html.Div([html.B(f"{filename} — {len(up['rows'])}명"), f" (사람을 찾음 {up['matched']}명)"]),
-                 html.Div('칸: ' + ', '.join(up['columns'])),
-                 _diff_view(d, f'지금 {day} 기준 명단과 비교')]
+                 html.Div('칸: ' + ', '.join(up['columns']))]
         if up['unmatched']:
             lines.append(html.Div('등록된 사람을 찾지 못한 줄 (그대로 넣지만 "상세" 화면은 없음): '
                                   + ', '.join(up['unmatched'][:15]) + (' …' if len(up['unmatched']) > 15 else ''),
@@ -617,17 +624,18 @@ def upload_version(contents, _a, _c, day, filename, data, r):
         if up['ambiguous']:
             lines.append(html.Div('이름이 같은 사람이 여럿이라 고르지 못함 (사원번호를 넣으세요): ' + ', '.join(up['ambiguous']),
                                   className='text-warning'))
-        lines.append(html.Div(f'"덮어쓰기"를 누르면 {day} 기준 명단·칸·순서가 이 엑셀대로 바뀝니다 (다른 기준일과 사람 정보는 그대로).',
-                              className='text-muted'))
-        return up, lines, {}, nu, nu, nu, nu, None
+        lines.append(html.Div(f'아래 바뀌는 값 중 체크한 것만 {day} 기준 명단에 반영합니다 (엑셀에 없는 칸은 그대로, '
+                              '다른 기준일과 사람 정보도 그대로).', className='text-muted'))
+        return (up, lines, {}, nu, nu, nu, nu, None, *change_review.show(changes))
     if trig == 'ld-up-apply' and data:
+        skip = change_review.skipped(cells, picked)
         try:
-            v = leader_versions.replace_from_upload(day, data, by=auth.current_name())
+            v = leader_versions.replace_from_upload(day, data, by=auth.current_name(), skip=skip)
         except ValueError as e:
-            return nu, html.Div(str(e), className='text-danger'), nu, nu, nu, nu, nu, nu
-        return (None, '', hide, f"{day} 기준 명단을 엑셀로 덮어썼습니다 ({v['count']}명).", True, 'success',
-                (r or 0) + 1, None)
-    return (nu,) * 8
+            return (nu, html.Div(str(e), className='text-danger'), *(nu,) * 11)
+        msg = f"{day} 기준 명단에 엑셀을 반영했습니다 ({v['count']}명" + (f", 빼기로 한 값 {len(skip)}건은 그대로" if skip else '') + ').'
+        return (None, '', hide, msg, True, 'success', (r or 0) + 1, None, *clear)
+    return (nu,) * 13
 
 
 @callback(Output('ld-delete-confirm', 'displayed'), Output('ld-delete-confirm', 'message'),
@@ -719,35 +727,40 @@ def _plan_view(plan: dict) -> list:
     return out
 
 
+_CELLS_OUT = change_review.outputs('lp-cells')
+
+
 @callback(Output('lp-modal', 'is_open'), Output('lp-plan', 'data'), Output('lp-apply', 'disabled'), *_PLAN_OUT,
           Output('ld-msg', 'children'), Output('ld-msg', 'is_open'), Output('ld-msg', 'color'),
-          Output('ld-refresh', 'data', allow_duplicate=True),
+          Output('ld-refresh', 'data', allow_duplicate=True), *_CELLS_OUT,
           Input('ld-sync', 'n_clicks'), Input('lp-cancel', 'n_clicks'), Input('lp-apply', 'n_clicks'),
           State('lp-plan', 'data'), *[State(f'lp-{k}', 'value') for k, _ in _PLAN_KINDS], State('ld-refresh', 'data'),
-          prevent_initial_call=True)
+          State('lp-cells', 'selected_row_ids'), prevent_initial_call=True)
 def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
-    """불러오기 → 제안 창(고르기) → 선택 반영. 제안을 만들 때는 DB 를 바꾸지 않는다."""
+    """불러오기 → 제안 창(고르기 — 바뀐 정보는 값마다) → 선택 반영. 제안을 만들 때는 DB 를 바꾸지 않는다."""
     nu = no_update
     keep = (nu,) * len(_PLAN_OUT)
+    cells_nu = (nu,) * len(_CELLS_OUT)
     trig = ctx.triggered_id
-    *chosen, r = chosen_and_r
+    *chosen, r, picked_cells = chosen_and_r
     if trig == 'lp-cancel':
-        return (False, None, nu, *keep, nu, nu, nu, nu)
+        return (False, None, nu, *keep, nu, nu, nu, nu, *cells_nu)
     if trig == 'ld-sync' and n_sync:
         try:
             plan = leader_sync.plan_leaders()
         except leader_sync.SyncError as e:
-            return (nu, nu, nu, *keep, str(e), True, 'danger', nu)
+            return (nu, nu, nu, *keep, str(e), True, 'danger', nu, *cells_nu)
         if not plan['items']:
-            return (False, None, nu, *keep, _plan_view(plan)[0], True, 'secondary', (r or 0) + 1)
-        return (True, {'n': len(plan['items'])}, False, *_plan_view(plan), nu, nu, nu, nu)
+            return (False, None, nu, *keep, _plan_view(plan)[0], True, 'secondary', (r or 0) + 1, *cells_nu)
+        cells = [c for i in plan['items'] if i['kind'] == 'set' for c in i.get('cells') or []]
+        return (True, {'n': len(plan['items'])}, False, *_plan_view(plan), nu, nu, nu, nu, *change_review.show(cells))
     if trig != 'lp-apply' or not n_apply or not plan:
-        return (nu, nu, nu, *keep, nu, nu, nu, nu)
-    keys = [k for vals in chosen for k in (vals or [])]
+        return (nu, nu, nu, *keep, nu, nu, nu, nu, *cells_nu)
+    keys = [k for vals in chosen for k in (vals or [])] + list(picked_cells or [])
     try:
         res = leader_sync.apply_leaders(keys, by=auth.current_name())
     except leader_sync.SyncError as e:
-        return (nu, nu, nu, *keep, str(e), True, 'danger', nu)
+        return (nu, nu, nu, *keep, str(e), True, 'danger', nu, *cells_nu)
     parts = []
     if res['added']:
         parts.append(f"새 리더 {len(res['added'])}명")
@@ -760,15 +773,18 @@ def sync(n_sync, _c, n_apply, plan, *chosen_and_r):
     msg = ('반영했습니다 — ' + ' · '.join(parts)) if parts else '고른 제안이 없어 바꾸지 않았습니다.'
     if res.get('version'):
         msg += f" (현황이 바뀌어 {res['version']} 유효일 버전으로 남겼습니다)"
-    return (False, None, True, *keep, msg, True, 'success' if parts else 'secondary', (r or 0) + 1)
+    return (False, None, True, *keep, msg, True, 'success' if parts else 'secondary', (r or 0) + 1, *cells_nu)
 
 
 @callback(*[Output(f'lp-{k}', 'value', allow_duplicate=True) for k, _ in _PLAN_KINDS],
+          Output('lp-cells', 'selected_row_ids', allow_duplicate=True), Output('lp-cells', 'selected_rows', allow_duplicate=True),
           Input('lp-all', 'n_clicks'), Input('lp-none', 'n_clicks'),
-          *[State(f'lp-{k}', 'options') for k, _ in _PLAN_KINDS], prevent_initial_call=True)
-def select_all(_a, _n, *opts):
+          *[State(f'lp-{k}', 'options') for k, _ in _PLAN_KINDS], State('lp-cells', 'data'), prevent_initial_call=True)
+def select_all(_a, _n, *opts_and_cells):
+    *opts, cells = opts_and_cells
     on = ctx.triggered_id == 'lp-all'
-    return [[o['value'] for o in (x or [])] if on else [] for x in opts]
+    return [[o['value'] for o in (x or [])] if on else [] for x in opts] + [
+        [c['id'] for c in cells or []] if on else [], list(range(len(cells or []))) if on else []]
 
 
 @callback(Output('ldn-modal', 'is_open'), Output('ldn-error', 'children'), Output('ldn-error', 'is_open'),
@@ -836,3 +852,7 @@ def pick_columns(_o, _c, _s, _a, day, base, opts, custom, new, r):
     if _is_today(day):  # 오늘 버전도 같은 칸으로
         leader_versions.save_if_changed(by=auth.current_name(), note='칸 바꿈')
     return (False, nu, nu, nu, nu, nu, '', False, (r or 0) + 1)
+
+
+change_review.register('ld-up-cells')
+change_review.register('lp-cells')
