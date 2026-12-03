@@ -207,8 +207,9 @@ def test_leader_excel_upload_status_columns_and_new_leaders(env):
     m = excel_import.suggest_mapping(headers, rows, use_ai=False, role='leader')
     targets = [x['target'] for x in m]
     assert targets == ['key:source_id', 'key:name', 'status:과제구분', 'ignore', 'eval:MBO:2025', 'field:note']
-    assert '사번으로' in m[3]['reason']  # Platform 은 사번으로 People in SAIT 에서 읽는 칸
-    assert not any(o['value'] == 'status:Platform' for o in excel_import.target_options(m, 'leader'))
+    assert 'People in SAIT' in m[3]['reason']  # Platform 은 SAIT 에서 읽는 칸 — 기본은 무시
+    assert any(o['value'] == 'status:Platform' for o in excel_import.target_options(m, 'leader'))  # 고르면 고친다
+    assert not any(o['value'] == 'status:보직 수행기간' for o in excel_import.target_options(m, 'leader'))
     assert any(o['value'] == 'status:과제구분' for o in excel_import.target_options(m, 'leader'))
     assert not any(o['value'].startswith('status:') for o in excel_import.target_options(m, 'exec'))
     assert excel_import.suggest_mapping(headers, rows, use_ai=False)[2]['target'] == 'attr:과제구분'  # 임원 업로드는 그대로
@@ -269,15 +270,18 @@ def test_platform_group_dept_come_from_own_record_by_sid(env):
     assert st['플랫폼장/팀장'] == 'O'  # 보직은 맡은 조직 기준 그대로
     leader_sync.sync_leaders()
     jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
-    with pytest.raises(ValueError, match='사번으로'):
-        leaders.save_status(jung['id'], 'Platform', '다른플랫폼')
-    # 예전에 고쳐 둔 값이 있어도 사번으로 읽은 값이 보인다
-    from services.db import Person
-    with db.SessionLocal() as s:
-        s.get(Person, jung['id']).leader_manual = '{"Platform": "옛값", "과제구분": "국책"}'
-        s.commit()
+    # People in SAIT 에서 읽는 칸도 고칠 수 있다 — 고친 값이 앞서고, 다시 불러와도 유지, 비우면 SAIT 값으로
+    leaders.save_status(jung['id'], 'Platform', '다른플랫폼')
+    leaders.save_status(jung['id'], '과제구분', '국책')
     jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
-    assert jung['Platform'] == 'AI센터' and jung['과제구분'] == '국책' and jung['edited'] == ['과제구분']
+    assert jung['Platform'] == '다른플랫폼' and jung['과제구분'] == '국책' and sorted(jung['edited']) == ['Platform', '과제구분']
+    leader_sync.sync_leaders()
+    assert {x['성명']: x for x in leaders.list_status()}['정그룹']['Platform'] == '다른플랫폼'
+    leaders.save_status(jung['id'], 'Platform', '')
+    jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
+    assert jung['Platform'] == 'AI센터' and jung['edited'] == ['과제구분']
+    with pytest.raises(ValueError, match='계산하는 칸'):
+        leaders.save_status(jung['id'], '보직 수행기간', '3년')
     # 사번으로 직접 추가하면 바로 채워진다 (불러오기 전에도)
     leaders.add_leader('한직접', '파트장', '', 'L004')
     han = {x['성명']: x for x in leaders.list_status()}['한직접']

@@ -22,6 +22,8 @@ STATUS_COLUMNS = ['사원번호', 'Platform', '그룹', '부서명', '과제/파
 KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', '보직장', '일반'])}
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
+# 계산하는 칸 — 고칠 수 없다 (보직 수행시작일을 고치면 따라 바뀐다)
+COMPUTED = ('보직 수행기간',)
 
 
 # ── 보이는 칸 (오늘 기준) — 기본 칸을 숨기거나 칸을 더한다. 기준일 버전은 저마다 칸 목록을 가진다(leader_versions) ──
@@ -108,7 +110,7 @@ def _status_of(p: Person) -> tuple[dict, set]:
     base = {'사원번호': p.source_id or '', '성명': p.name, 'CL': p.position or '', '부서명': p.org or '',
             '직책구분': '임원/Master' if p.role != 'leader' else '일반'}
     def pick(c):
-        if c in manual and c not in FROM_DB:
+        if c in manual and c not in COMPUTED:  # 고친 값이 앞선다 — People in SAIT 에서 읽는 칸도
             return manual[c]
         return info.get(c) or base.get(c, '')
     row = {c: str(pick(c) or '') for c in STATUS_COLUMNS}
@@ -119,7 +121,7 @@ def _status_of(p: Person) -> tuple[dict, set]:
         row['직책구분'] = '임원/Master'
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
-    return row, {c for c in manual if c not in FROM_DB and not c.startswith('_')}
+    return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
 
 
 def list_status(query: str = '', include_former: bool = False) -> list[dict]:
@@ -154,8 +156,8 @@ def save_status(person_id: int, column: str, value: str) -> None:
     """현황 칸 하나를 고친다 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
     if column not in STATUS_COLUMNS and column not in custom_columns():
         raise ValueError(f'없는 칸입니다: {column}')
-    if column in FROM_DB:
-        raise ValueError(f'{column} 은(는) 자동으로 채우는 칸(사번으로 읽거나 계산)이라 고칠 수 없습니다.')
+    if column in COMPUTED:
+        raise ValueError(f'{column} 은(는) 보직 수행시작일로 계산하는 칸이라 고칠 수 없습니다.')
     value = str(value if value is not None else '').strip()
     if column == '보직 수행시작일':
         value = norm_start_date(value)
@@ -165,7 +167,7 @@ def save_status(person_id: int, column: str, value: str) -> None:
             raise ValueError('사람을 찾을 수 없습니다.')
         manual = _loads(p.leader_manual)
         synced = str(_loads(p.leader_info).get(column, '') or '')
-        if value == synced:
+        if value == synced or (column in FROM_DB and not value):  # People in SAIT 칸을 비우면 SAIT 값으로 되돌림
             manual.pop(column, None)
         else:
             manual[column] = value

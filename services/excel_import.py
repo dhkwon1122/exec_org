@@ -247,6 +247,8 @@ def _eval_from_header(h: str) -> tuple[str, int] | None:
 
 
 def _db_columns() -> tuple[str, ...]:
+    """기본으로 올리지 않는 칸 — People in SAIT 에서 읽는 칸·계산하는 칸. 내려받은 엑셀을 다시 올릴 때 예전 값이
+    새 SAIT 값을 덮지 않게 '무시'로 두되, 매칭에서 그 칸을 고르면 엑셀 값으로 고친다(계산하는 칸은 빼고)."""
     from services.leaders import FROM_DB
     return FROM_DB
 
@@ -258,7 +260,7 @@ def _status_columns() -> list[str]:
 
 def rule_match(header: str, attrs: list[str], role: str = 'exec') -> str | None:
     n = _norm(header)
-    if role == 'leader':  # 리더급 현황 칸 이름 그대로면 그 칸 (사원번호·성명은 사람 찾기, 사번으로 읽는 칸은 무시)
+    if role == 'leader':  # 리더급 현황 칸 이름 그대로면 그 칸 (사원번호·성명은 사람 찾기, 계산하는 칸은 무시)
         from services.leaders import FROM_DB
         for c in _status_columns():
             if n == _norm(c):
@@ -311,8 +313,8 @@ def ai_match(headers: list[str], samples: list[list[str]], idx: list[int], attrs
             if p[0] == 'status' and (role != 'leader' or p[1] not in _status_columns()):
                 continue
             if p[0] == 'status':
-                from services.leaders import FROM_DB
-                if p[1] in FROM_DB:
+                from services.leaders import COMPUTED
+                if p[1] in COMPUTED:
                     continue
             out[i] = (t, str(c.get('reason') or '')[:100])
     return out
@@ -326,7 +328,8 @@ def suggest_mapping(headers: list[str], rows: list[list[str]], use_ai: bool = Tr
         t = rule_match(h, attrs, role)
         db_col = role == 'leader' and t == 'ignore' and _norm(h) in {_norm(c) for c in _db_columns()}
         out.append({'index': i, 'header': h, 'target': t or f'attr:{h.strip()}', 'source': 'rule' if t else 'new',
-                    'reason': '자동으로 채우는 칸이라 올리지 않음 (사번으로 읽거나 계산)' if db_col
+                    'reason': ('계산하는 칸이라 올리지 않음' if h.strip() == '보직 수행기간' else
+                               'People in SAIT 에서 읽는 칸이라 기본은 무시 — 엑셀 값으로 고치려면 이 칸을 고르세요') if db_col
                     else '제목 규칙' if t else '맞는 칸이 없어 새 추가 항목으로',
                     'samples': [r[i] for r in rows if r[i]][:3]})
         if not t:
@@ -345,9 +348,9 @@ def target_options(mapping: list[dict], role: str = 'exec') -> list[dict]:
     """매칭 드롭다운 — 고정 칸 (+ 리더급 현황 칸) + 평가(기존 종류 × 파일에 나온 연도) + 추가 항목 + 무시."""
     opts = [{'label': target_label(f'key:{k}'), 'value': f'key:{k}'} for k in KEYS]
     if role == 'leader':
-        from services.leaders import FROM_DB
+        from services.leaders import COMPUTED
         opts += [{'label': target_label(f'status:{c}'), 'value': f'status:{c}'}
-                 for c in _status_columns() if c not in ('사원번호', '성명', *FROM_DB)]
+                 for c in _status_columns() if c not in ('사원번호', '성명', *COMPUTED)]
     opts += [{'label': v, 'value': f'field:{k}'} for k, v in PERSON_FIELDS.items()]
     opts.append({'label': target_label('highlights'), 'value': 'highlights'})
     years = sorted({parse_target(m['target'])[2] for m in mapping if parse_target(m['target'])[0] == 'eval'}
