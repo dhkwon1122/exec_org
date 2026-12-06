@@ -179,6 +179,8 @@ def merge(src: str, dst: str) -> int:
         s.execute(delete(DocKeyAlias).where(DocKeyAlias.key.in_([src, dst])))  # dst → src 같은 고리도 끊는다
         s.execute(update(DocKeyAlias).where(DocKeyAlias.target == src).values(target=dst))
         s.add(DocKeyAlias(key=src, target=dst))
+        from services import materials
+        materials.merge_in_session(s, src, dst)
         s.commit()
     invalidate()
     return n
@@ -204,6 +206,8 @@ def split(key: str, version_ids: list[str], name: str) -> str:
         s.execute(delete(DocKeyAlias).where(DocKeyAlias.key == new))
         if not _set_key(s, key, new, version_ids):
             raise ValueError('옮길 판을 찾지 못했습니다.')
+        from services import materials
+        materials.split_in_session(s, key, new)
         s.commit()
     invalidate()
     return new
