@@ -10,30 +10,11 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, callback, dcc, html
 
-from components import doc_ui, ui
+from components import doc_ui, search_index_status, ui
 from components.history_form import people_options
 from services import doc_summary, embed, glossary, graph, mailbox, store
 
 dash.register_page(__name__, path='/search', name='이력 검색', title='업무 기록 · 이력 검색')
-
-
-def _sem_status():
-    """의미 검색(임베딩)이 켜져 있는지 — 설정·서버 연결·색인 현황."""
-    st = embed.summary()
-    if not st['configured']:
-        return dbc.Badge([html.I(className='bi bi-stars me-1'), '의미 검색 꺼짐'], color='light', text_color='secondary',
-                         className='border', id='s-sem-status',
-                         title='임베딩 서버가 설정되지 않았습니다 (.env 의 EMBED_BASE_URL) — 키워드로만 찾습니다.')
-    if st['ok'] is False:
-        return dbc.Badge([html.I(className='bi bi-exclamation-triangle me-1'), '의미 검색: 서버 연결 안 됨'],
-                         color='warning', text_color='dark', id='s-sem-status',
-                         title=f"{st['at']} {st['error']} — 키워드 검색은 그대로 됩니다.")
-    done = st['total'] and st['indexed'] >= st['total']
-    label = '의미 검색 켜짐' + ('' if done else f" · 색인 중 {st['indexed']:,}/{st['total']:,}")
-    return dbc.Badge([html.I(className='bi bi-stars me-1'), label], color='success' if done else 'info',
-                     id='s-sem-status',
-                     title=f"모델 {st['model']} · 색인 {st['indexed']:,}/{st['total']:,}"
-                           + (f" · 마지막 확인 {st['at']}" if st['at'] else ''))
 
 
 def layout(q: str = '', person: str = '', **_):
@@ -63,7 +44,7 @@ def layout(q: str = '', person: str = '', **_):
                              html.Span(dbc.Checkbox(id='s-sem', label='의미 검색', value=True),
                                        title='글자가 같지 않아도 뜻이 가까운 이력·문서를 함께 찾기',
                                        style={} if embed.is_configured() else {'display': 'none'}),
-                             _sem_status()],
+                             ],
                             md=2, className='d-flex align-items-center flex-wrap'),
                 ], className='g-2 mt-1 mb-3')], open=bool(person), className='mb-3'),
                 dbc.Button('검색 조건 초기화', id='s-reset', color='link', size='sm', className='mb-2 p-0'),
@@ -74,6 +55,7 @@ def layout(q: str = '', person: str = '', **_):
                 html.Div(id='s-graph'),
             ], lg=9),
             dbc.Col([
+                search_index_status.layout('search'),
                 html.Div(id='s-graph-side'),
                 ui.detail_section('자주 나온 키워드', html.Div([
                     dcc.Link(f'#{k} {n}', href=ui.search_href(k),

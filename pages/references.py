@@ -5,7 +5,7 @@ import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, callback, ctx, dcc, html
 
-from components import doc_ui, ui
+from components import doc_ui, search_index_status, ui
 from services import documents, embed, store
 
 dash.register_page(__name__, path='/references', name='참고자료', title='업무 기록 · 참고자료')
@@ -24,6 +24,8 @@ def layout(**_):
                 {'label': '메일로 받은 문서', 'value': 'mail'},
                 {'label': '이력에서 뺀 것', 'value': 'excluded'}]), md=4),
         ], className='g-2 mb-3'),
+        html.Details([html.Summary('검색 자료 준비 현황', className='composer-toggle'),
+                      search_index_status.layout('references')], className='mb-3'),
         dcc.Store(id='ref-limit', data=PAGE),
         html.Div(id='ref-results'),
         dbc.Button(id='ref-more', color='secondary', outline=True, size='sm', className='mb-2',
