@@ -23,16 +23,16 @@ def status_badge(status: str):
 
 
 # 사이드바 '검색·자료' 메뉴 하나로 묶은 화면들 — 화면 위 탭으로 오간다 (app.py _NAV)
-FIND_TABS = [('이력 검색', '/search', 'bi-search'), ('참고자료', '/references', 'bi-folder2'),
+FIND_TABS = [('이력 검색', '/search', 'bi-search'), ('자료 탐색', '/library', 'bi-folder2'),
              ('컨플루언스', '/confluence', 'bi-journal-text'), ('추적 자료', '/tracking', 'bi-arrow-repeat'),
              ('북마크', '/bookmarks', 'bi-bookmark')]
-FIND_PATHS = tuple(href for _, href, _ in FIND_TABS)
+FIND_PATHS = tuple(href for _, href, _ in FIND_TABS) + ('/references',)
 
 
 def find_tabs(active: str):
     """'검색·자료' 화면 위의 탭 — active 는 지금 화면 주소."""
     return dbc.Nav([dbc.NavItem(dbc.NavLink([html.I(className=f'bi {icon} me-1'), label], href=href,
-                                            active=href == active))
+                                            active=href == active or (href == '/library' and active == '/references')))
                     for label, href, icon in FIND_TABS], pills=True, className='find-tabs section-tabs mb-3')
 
 

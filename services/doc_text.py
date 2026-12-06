@@ -1,13 +1,17 @@
 """첨부 문서에서 글자 뽑기 — AI 요약·태그(services/doc_summary.py)와 문서 검색에 쓴다.
 
 docx·pptx·hwpx 는 압축(zip) 안의 XML 을 직접 읽고(추가 패키지 없음), xlsx 는 openpyxl, pdf 는 pypdf(없으면 건너뜀).
-스캔한 pdf·이미지·예전 형식(doc/xls/ppt/hwp)은 글자를 뽑지 못하고 그 이유를 note 로 돌려준다.
+스캔 PDF·이미지는 OCR_API_URL 설정 시 별도 서버에서 읽는다. 미설정·예전 형식(doc/xls/ppt/hwp)은
+본문을 읽지 못한 이유를 note 로 돌려준다.
 """
 import io
+import os
 import re
 import zipfile
 from datetime import date, datetime
 from xml.etree import ElementTree as ET
+
+import requests
 
 MAX_CHARS = 200_000          # 저장하는 본문 최대 길이
 MAX_XML_BYTES = 50 * 1024 * 1024  # 압축 안 XML 하나의 최대 크기(압축 폭탄 방지)
@@ -15,6 +19,7 @@ MAX_SHEET_ROWS = 2000
 
 SUPPORTED = {'docx', 'xlsx', 'xlsm', 'pptx', 'pdf', 'hwpx', 'txt', 'csv'}
 _OLD = {'doc': 'docx', 'xls': 'xlsx', 'ppt': 'pptx', 'hwp': 'hwpx'}
+OCR_IMAGES = {'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp'}
 
 _W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
@@ -25,12 +30,45 @@ def ext_of(filename: str) -> str:
 
 
 def supported(filename: str) -> bool:
-    return ext_of(filename) in SUPPORTED
+    return ext_of(filename) in SUPPORTED or bool(os.environ.get('OCR_API_URL', '').strip()) and ext_of(filename) in OCR_IMAGES
+
+
+def _ocr(filename, data):
+    headers = {}
+    if os.environ.get('OCR_API_KEY', '').strip():
+        headers['Authorization'] = 'Bearer ' + os.environ['OCR_API_KEY'].strip()
+    try:
+        response = requests.post(os.environ['OCR_API_URL'].strip(), files={'file': (filename, data)},
+                                 headers=headers, timeout=(5, 60))
+        response.raise_for_status()
+        result = response.json()
+        if isinstance(result.get('pages'), list):
+            pages = []
+            for i, page in enumerate(result['pages']):
+                if isinstance(page, dict) and isinstance(page.get('text'), str):
+                    number = page.get('page', i + 1)
+                    if type(number) is not int or number < 1:
+                        number = i + 1
+                    pages.append(f"[{number}쪽]\n{page['text']}")
+            text = '\n\n'.join(pages)
+        else:
+            text = result.get('text', '')
+        if not isinstance(text, str) or not text.strip():
+            return '', '문자 인식 결과에서 본문을 찾지 못했습니다.'
+        if len(text) > MAX_CHARS:
+            return text[:MAX_CHARS] + '\n…(이하 생략)', '문자 인식 본문 앞 20만 자를 추출했습니다. 원본과 대조하세요.'
+        return text, '문자 인식으로 추출한 본문입니다. 원본과 대조하세요.'
+    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        return '', '문자 인식 서버를 이용하지 못했습니다. 잠시 후 다시 시도하세요.'
 
 
 def extract(filename: str, data: bytes) -> tuple[str, str]:
     """(본문, 안내). 본문을 못 뽑으면 본문은 '' 이고 안내에 이유."""
     ext = ext_of(filename)
+    ocr = bool(os.environ.get('OCR_API_URL', '').strip())
+    if ext in OCR_IMAGES and ocr:
+        text, note = _ocr(filename, data)
+        return _tidy(text), note
     if ext not in SUPPORTED:
         if ext in _OLD:
             return '', f'예전 형식(.{ext})은 읽지 못합니다 — .{_OLD[ext]} 로 저장한 파일이면 읽을 수 있습니다.'
@@ -45,6 +83,9 @@ def extract(filename: str, data: bytes) -> tuple[str, str]:
         return '', f'파일을 읽다가 오류가 났습니다({type(e).__name__}).'
     text = _tidy(text)
     if not text:
+        if ext == 'pdf' and ocr:
+            text, note = _ocr(filename, data)
+            return _tidy(text), note
         return '', '글자가 없습니다' + (' — 스캔한 이미지 pdf 일 수 있습니다.' if ext == 'pdf' else '.')
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + '\n…(이하 생략)'

@@ -19,6 +19,7 @@ import fcntl
 import hashlib
 import logging
 import os
+import re
 import threading
 import tempfile
 import time
@@ -38,7 +39,7 @@ KINDS = ('history', 'mail', 'ref', 'inbox')  # inbox = 받은 메일 본문 (mai
 MAX_CHARS = 3000          # 임베딩 API 입력 하나의 한도 (원문은 passages() 로 모두 나눈다)
 PASSAGE_CHARS = 1800      # 원문을 모두 읽되 문단 경계를 우선하고 인접 구간을 겹친다
 PASSAGE_OVERLAP = 200
-INDEX_VERSION = 'passages-v1'
+INDEX_VERSION = 'passages-v2-context'
 MAX_ITEMS = 32            # 한 번에 보내는 개수
 MAX_TOTAL_CHARS = 60000   # 한 번에 보내는 글자 (bge-embed 서버 한도 65536 안쪽)
 SCAN_SECONDS = 600        # 바뀐 글 찾기 간격
@@ -143,6 +144,23 @@ def passages(text: str) -> list[tuple[int, str]]:
             break
         start = end - PASSAGE_OVERLAP
     return out or [(0, ' ')]
+
+
+def passage_context(text: str, offset: int, kind: str) -> str:
+    """문서 중간의 구간도 문서명·페이지·시트 첫행의 맥락을 유지한다."""
+    if kind not in ('mail', 'ref'):
+        return ''
+    title = text.split('\n', 1)[0][:250]
+    marks = [m for m in re.finditer(r'^\[(?:\d+쪽|슬라이드 \d+|시트: [^\]]+)\]', text[:offset+100], re.M)
+             if m.start() <= offset]
+    context = title
+    if marks:
+        marker = marks[-1]
+        context += '\n' + marker.group()
+        if marker.group().startswith('[시트:'):
+            following = text[marker.end():].lstrip('\n').split('\n', 1)[0]
+            context += '\n시트 첫행: ' + following[:300]
+    return context[:600]
 
 
 def _history_text(h: HistoryEntry, task_title: str) -> str:
@@ -279,11 +297,14 @@ def _index_pending(limit: int, kinds) -> int:
             return 0
     # API 대기 중 DB 연결을 점유하지 않는다. 실패하면 기존 벡터와 재시도 목록을 그대로 유지한다.
     parts = [passages(t) for _, _, t in todo]
-    vecs = iter(embed([text for group in parts for _, text in group]))
+    contexts = [[passage_context(text, offset, kind) for offset, _ in group]
+                for (kind, _, text), group in zip(todo, parts)]
+    vecs = iter(embed([(context + '\n' if context else '') + text
+                      for group, hints in zip(parts, contexts) for (_, text), context in zip(group, hints)]))
     completed = []
     with db.SessionLocal() as s:
         model, now = model_name(), datetime.now()
-        for (kind, i, t), group in zip(todo, parts):
+        for (kind, i, t), group, hints in zip(todo, parts, contexts):
             vectors = [next(vecs) for _ in group]
             current = dict(_sources(s, kind, [i])).get(i)
             if current != t:  # 임베딩 중 바뀌거나 지워진 원문을 예전 벡터로 덮지 않는다
@@ -299,8 +320,8 @@ def _index_pending(limit: int, kinds) -> int:
             row.model, row.text_hash, row.dim, row.vector, row.updated_at = (
                 model, _hash(t), int(v.shape[0]), v.astype(np.float32).tobytes(), now)
             s.add_all([EmbeddingPassage(embedding_id=row.id, position=position, start_offset=offset,
-                                       content=text, vector=vector.astype(np.float32).tobytes())
-                       for position, ((offset, text), vector) in enumerate(zip(group, vectors))])
+                                       content=text, context=context, vector=vector.astype(np.float32).tobytes())
+                       for position, ((offset, text), context, vector) in enumerate(zip(group, hints, vectors))])
             completed.append((kind, i))
         s.commit()
     for kind, i in completed:

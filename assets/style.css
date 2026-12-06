@@ -536,3 +536,11 @@ body {
 .inline-help { color: var(--app-muted); font-size: .8rem; }
 .inline-help > summary { cursor: pointer; }
 .inline-help[open] { flex-basis: 100%; padding-top: 6px; line-height: 1.65; }
+/* 자료 모음 · 근거 탐색 (PC) */
+.library-rail { border-right: 1px solid var(--bs-border-color); }
+.library-table td { vertical-align: top; }
+.library-table th { font-size: .8rem; color: var(--bs-secondary-color); font-weight: 500; }
+.library-snippet { max-height: 3.4em; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.library-source, .library-diff { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: inherit; }
+.library-diff { background: var(--bs-tertiary-bg); padding: .75rem; border-radius: .5rem; max-height: 32rem; overflow-y: auto; }
+.library-source { max-height: 28rem; overflow-y: auto; }

@@ -24,6 +24,7 @@ PostgreSQL(exec-db). 없으면(개발·테스트) 프로젝트 안의 SQLite 파
 import logging
 import os
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -750,6 +751,7 @@ class EmbeddingPassage(Base):
     position = Column(Integer, nullable=False)
     start_offset = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
+    context = Column(String(1000), default='')
     vector = Column(LargeBinary, nullable=False)
 
 
@@ -766,6 +768,49 @@ class SearchIndexIssue(Base):
     attempts = Column(Integer, default=0)
     retry_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=_now)
+
+
+class MaterialIdentity(Base):
+    """파일 이름 규칙이 바뀌어도 자료 링크·모음 소속을 유지하는 고유 ID."""
+    __tablename__ = 'material_identities'
+    __table_args__ = (UniqueConstraint('kind', 'source_key', name='uq_material_source'),)
+    id = Column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    kind = Column(String(10), nullable=False)  # doc / ref / inbox / history
+    source_key = Column(String(300), nullable=False)
+    redirect_to = Column(String(32), ForeignKey('material_identities.id'), nullable=True)
+    created_at = Column(DateTime, default=_now)
+
+
+class MaterialCollection(Base):
+    __tablename__ = 'material_collections'
+    id = Column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    name = Column(String(100), nullable=False)
+    description = Column(Text, default='')
+    created_by = Column(String(100), default='')
+    created_at = Column(DateTime, default=_now)
+    updated_at = Column(DateTime, default=_now, onupdate=_now)
+
+
+class MaterialMembership(Base):
+    __tablename__ = 'material_memberships'
+    collection_id = Column(String(32), ForeignKey('material_collections.id', ondelete='CASCADE'), primary_key=True)
+    material_id = Column(String(32), ForeignKey('material_identities.id', ondelete='CASCADE'), primary_key=True)
+    state = Column(String(12), nullable=False, default='accepted')  # accepted / suggested / rejected
+    source = Column(String(12), default='manual')
+    reason = Column(String(500), default='')
+    updated_by = Column(String(100), default='')
+    updated_at = Column(DateTime, default=_now)
+
+
+class RetrievalFeedback(Base):
+    __tablename__ = 'retrieval_feedback'
+    id = Column(Integer, primary_key=True)
+    query = Column(String(1000), nullable=False)
+    scope = Column(String(100), default='all')
+    source_ids = Column(Text, default='[]')
+    useful = Column(Boolean, nullable=False)
+    created_by = Column(String(100), default='')
+    created_at = Column(DateTime, default=_now)
 
 
 class GlossaryTerm(Base):
