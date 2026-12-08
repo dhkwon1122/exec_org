@@ -460,6 +460,27 @@ def sait_values(person_id: int) -> dict:
     return {c: str(info.get(c) or '') for c in FROM_DB if c not in COMPUTED}
 
 
+def person_for_sait(sid: str, name: str, position: str = '', org: str = '', on_roster: bool = True) -> tuple[int, str]:
+    """People in SAIT 에서 고른 사람 → (사람 id, 한 일). 이미 있으면 그 사람 (지난 리더면 on_roster 일 때 명단으로 되돌림),
+    없으면 리더로 새로 넣는다 — on_roster=False(지난·앞 기준일에만 넣을 때)면 오늘 명단에는 넣지 않고 '지난 리더'로."""
+    from services import store
+    sid = store.norm_sid(sid)
+    with db.SessionLocal() as s:
+        p = s.scalar(select(Person).where(Person.source_id == sid))
+        pid, role, state = (p.id, p.role, p.hr_state) if p else (None, '', '')
+    if pid is not None:
+        if role == 'leader' and state == 'former' and on_roster:
+            restore_to_roster([pid])
+            return pid, '명단으로 되돌림'
+        return pid, '이미 있음'
+    p = add_leader(name or sid, org=org, source_id=sid, position=position)  # 현황 칸도 사번으로 바로 채운다
+    if not on_roster:
+        with db.SessionLocal() as s:
+            s.get(Person, p['id']).hr_state = 'former'
+            s.commit()
+    return p['id'], '새로 넣음'
+
+
 def people_choices() -> list[dict]:
     """명단에 넣을 수 있는 사람 — 리더(지난 리더 포함)와 임원. [{'id', 'label'}]"""
     with db.SessionLocal() as s:

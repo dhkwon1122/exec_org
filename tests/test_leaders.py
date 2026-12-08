@@ -687,3 +687,24 @@ def test_rename_columns(tmp_path, monkeypatch):
         leaders.rename_column('승진 예정', 'Platform')
     with pytest.raises(ValueError, match='찾을 수 없습니다'):
         leaders.rename_column('없는칸', '새칸')
+
+
+def test_search_all_sait_people_and_add_to_roster(env):
+    from services import leader_versions, store
+    hits = leader_sync.search_people('최예')  # 리더가 아닌 사람도 People in SAIT 임직원이면 찾는다
+    assert [(h['sid'], h['name'], h['current']) for h in hits] == [('L003', '최예전', True)]
+    assert {h['sid'] for h in leader_sync.search_people('L00')} >= {'L001', 'L002', 'L003', 'L004'}  # 사번으로도
+    assert leader_sync.search_people('') == []
+    # 오늘 명단에 넣기 — 없으면 리더로 새로 넣고 현황 칸도 채운다
+    pid, what = leaders.person_for_sait('L003', '최예전', 'CL3', '소재팀')
+    assert what == '새로 넣음' and store.get_person(pid)['source_id'] == 'L003'
+    assert '최예전' in [r['성명'] for r in leaders.list_status()]
+    assert leaders.person_for_sait('L003', '최예전')[1] == '이미 있음'
+    # 다른 기준일에만 넣기 — 오늘 명단에는 들어가지 않는다
+    pid2, what2 = leaders.person_for_sait('L004', '한직접', 'CL3', '경영지원', on_roster=False)
+    assert what2 == '새로 넣음' and '한직접' not in [r['성명'] for r in leaders.list_status()]
+    leader_versions.add('2026-03-01', [pid2])
+    assert '한직접' in [r['성명'] for r in leader_versions.get('2026-03-01')['rows']]
+    # 지난 리더를 오늘 명단에 다시 넣으면 되돌린다
+    assert leaders.person_for_sait('L004', '한직접')[1] == '명단으로 되돌림'
+    assert '한직접' in [r['성명'] for r in leaders.list_status()]
