@@ -405,6 +405,8 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
         raise ImportError_('사람을 찾을 열(사번 또는 성명)이 없습니다 — 한 열을 "사번" 또는 "성명"으로 맞추세요.')
     result = {'rows': len(rows), 'matched': 0, 'created': [], 'promoted': [], 'unmatched': [], 'ambiguous': [], 'cells': [],
               'changes': {target_label(t): 0 for t, p in zip(targets, parsed) if p[0] not in ('ignore', 'key')}}
+    from services import leader_terms
+    to_terms: list[tuple[int, str, str]] = []  # 오늘 맡은 보직·직책 기간이 있는 사람의 현황 칸 — 저장 뒤 기간에
     with db.SessionLocal() as s:
         people = list(s.scalars(select(Person)))
         by_sid = {p.source_id: p for p in people if p.source_id}
@@ -481,9 +483,13 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
                     if pt[1] == '보직 수행시작일':
                         from services.leaders import norm_start_date
                         v = norm_start_date(v)
-                    old_v, new_v = _status_of(p)[0].get(pt[1], ''), v
+                    term_row = (leader_terms.roster_row(p.id) if p.id and pt[1] not in leader_terms.PERSON_COLS
+                                else None)
+                    old_v, new_v = (term_row or _status_of(p)[0]).get(pt[1], ''), v
                     changed = old_v != v  # 표에 보이는 값과 같으면 그대로 (양식을 그대로 올려도 0건)
-                    if changed and go:
+                    if changed and go and term_row is not None:
+                        to_terms.append((p.id, pt[1], v))
+                    elif changed and go:
                         if v == str(info.get(pt[1], '') or ''):
                             manual.pop(pt[1], None)
                         else:
@@ -506,6 +512,11 @@ def run(table: dict, targets: list[str], create_missing: bool = False, apply: bo
         fresh = [sid for sid, p in by_sid.items() if p.role == 'leader' and not p.leader_info]
         if apply:
             s.commit()
+    for pid, col, v in to_terms:
+        try:
+            leader_terms.set_cell(None, pid, col, v)
+        except ValueError as e:  # 보직이 없는 사람의 보직 수행시작일 등
+            result.setdefault('errors', []).append(str(e))
     if apply and role == 'leader' and fresh:  # 새로 넣은 리더도 Platform·그룹·부서명 등 현황 칸을 사번으로 바로
         from services import leader_sync
         leader_sync.refresh_status(fresh)

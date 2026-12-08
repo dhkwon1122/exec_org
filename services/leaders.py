@@ -19,12 +19,12 @@ OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (�
 # 리더급 현황 칸 — 불러온 값(Person.leader_info, services/leader_sync.py)에 화면에서 고친 값(leader_manual)을 덮는다
 STATUS_COLUMNS = ['사원번호', 'Platform', '그룹', '부서명', '과제/파트명', '성명', 'CL', 'Knox ID', '구분', '직책구분',
                   '보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', '과제구분', '과제명', '보직 수행시작일', '보직 수행기간',
-                  '부서원 수']
+                  '부서원 수', '직책 수행시작일', '직책 수행기간']
 KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', '보직장', '일반'])}
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
 # 계산하는 칸 — 고칠 수 없다 (보직 수행시작일을 고치면 따라 바뀐다)
-COMPUTED = ('보직 수행기간',)
+COMPUTED = ('보직 수행기간', '직책 수행기간')
 
 
 # ── 보이는 칸 (오늘 기준) — 기본 칸을 숨기거나 칸을 더한다. 기준일 버전은 저마다 칸 목록을 가진다(leader_versions) ──
@@ -69,10 +69,15 @@ def set_live_order(ids: list[int]) -> None:
         json.dump({'order': [int(i) for i in ids]}, f)
 
 
-def move(person_ids, up: bool) -> None:
-    """오늘 기준 명단에서 고른 사람을 한 칸 위/아래로 — 지금 보이는 순서 전체를 기억한다(새로 들어온 사람은 맨 아래)."""
+def move(person_ids, up: bool, day: str | None = None) -> None:
+    """명단에서 고른 사람을 한 칸 위/아래로 — 그 기준일(비면 오늘)에 보이는 순서 전체를 기억한다(새로 들어온 사람은
+    맨 아래). 순서는 기준일과 상관없이 하나."""
+    from services import leader_terms
     from services.leader_versions import move_keys
-    keys = [str(r['id']) for r in list_status(include_former=True)]
+    leader_terms.ensure()
+    keys = [str(r['id']) for r in leader_terms.roster(day, include_former=True)]
+    known = live_order()
+    keys += [str(i) for i in known if str(i) not in keys]  # 그날 명단에 없는 사람의 자리도 지킨다
     set_live_order([int(k) for k in move_keys(keys, person_ids, up)])
 
 
@@ -165,8 +170,9 @@ def rename_column(old: str, new: str) -> str:
                 p.leader_manual = json.dumps(m, ensure_ascii=False)
         s.commit()
     set_live_columns([new if c == old else c for c in live_columns()])
-    from services import leader_versions
+    from services import leader_terms, leader_versions
     leader_versions.rename_in_versions(old, new)
+    leader_terms.rename_value(old, new)
     return new
 
 
@@ -232,13 +238,18 @@ def _status_of(p: Person) -> tuple[dict, set]:
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
 
 
-def list_status(query: str = '', include_former: bool = False) -> list[dict]:
+def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:
     """리더급 현황 — 리더 + 지금 임원. 행마다 STATUS_COLUMNS 칸과 id·role·former·edited(고친 칸).
+    오늘 맡은 보직·직책 기간이 있는 사람은 그 기간으로 계산한 칸(leader_terms.roster_row)으로 — raw 면 사람에게 붙은 값만.
     조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직장 먼저 → 직책구분 → 성명.
     조직을 모르는 임원은 맨 위, 그 밖의 사람은 맨 아래."""
     words = [w.lower() for w in store.search_terms(query or '')]
     with db.SessionLocal() as s:
         people = list(s.scalars(select(Person).where(Person.active.is_(True) | (Person.role == 'leader'))))
+    today = {}
+    if not raw:
+        from services import leader_terms
+        today = {r['id']: r for r in leader_terms.roster(date.today().isoformat())}
     out = []
     for p in people:
         leader = p.role == 'leader'
@@ -248,7 +259,11 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
         if leader and former and not include_former:
             continue
         row, edited = _status_of(p)
-        if words and not all(any(w in v.lower() for v in row.values()) or w in (p.note or '').lower() for w in words):
+        if p.id in today:
+            row = {c: v for c, v in today[p.id].items() if c not in _META and not c.startswith('_')}
+            edited = set(today[p.id]['edited'])
+        if words and not all(any(w in str(v).lower() for v in row.values()) or w in (p.note or '').lower()
+                             for w in words):
             continue
         out.append({**row, 'id': p.id, 'role': p.role or '', 'former': former, 'edited': sorted(edited),
                     '_order': _loads(p.leader_info).get('_order') or []})
@@ -265,7 +280,19 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
 
 
 def save_status(person_id: int, column: str, value: str) -> None:
-    """현황 칸 하나를 고친다 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
+    """현황 칸 하나를 고친다 (오늘 기준) — 그 사람이 오늘 맡은 보직·직책 기간이 있으면 사람 칸(사번·성명·CL 등) 말고는
+    그 기간에 (services/leader_terms.set_cell), 없으면 사람에게. 엑셀 올리기 등 오늘 명단을 고치는 곳이 모두 이리로."""
+    from services import leader_terms
+    if column not in leader_terms.PERSON_COLS and leader_terms.covering(person_id):
+        if column not in STATUS_COLUMNS and column not in custom_columns():
+            raise ValueError(f'없는 칸입니다: {column}')
+        leader_terms.set_cell(None, person_id, column, value)
+        return
+    save_person_status(person_id, column, value)
+
+
+def save_person_status(person_id: int, column: str, value: str) -> None:
+    """현황 칸 하나를 사람에게 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
     if column not in STATUS_COLUMNS and column not in custom_columns():
         raise ValueError(f'없는 칸입니다: {column}')
     if column in COMPUTED:
@@ -594,12 +621,11 @@ def _is_past_day(day: str | None) -> bool:
 
 
 def export_rows(day: str | None = None, include_former: bool = False) -> tuple[list[dict], list[str]]:
-    """내보낼 (줄, 칸) — 오늘(또는 비었으면) 지금 명단, 다른 기준일이면 그날 버전(없으면 그 전 버전) 명단·칸."""
-    if not _is_past_day(day):
-        return list_status(include_former=include_former), live_columns()
-    from services import leader_versions  # leader_versions 가 이 모듈을 가져다 쓴다
-    rows, _ = leader_versions.rows_for(day)
-    return ([{**r, 'id': r.get('person_id'), 'former': False} for r in rows], leader_versions.columns_for(day))
+    """내보낼 (줄, 칸) — 그 기준일(비면 오늘) 명단(보직·직책 기간으로 계산)과 그날 칸."""
+    from services import leader_terms, leader_versions  # 두 모듈이 이 모듈을 가져다 쓴다
+    leader_terms.ensure()
+    rows = leader_terms.roster(day, include_former=include_former)
+    return rows, (live_columns() if not _is_past_day(day) else leader_versions.columns_for(day))
 
 
 def export_xlsx(options: list[str] | None = None, include_former: bool = False, records: int = 20,

@@ -1,0 +1,98 @@
+"""리더급 기간 — 보직·직책 기간으로 기준일 명단 (services/leader_terms.py), People in SAIT 이력으로 기간 만들기."""
+from datetime import date
+
+import pytest
+
+from services import leader_sync, leader_terms as lt, leaders, store
+from tests.test_leaders import TEAM, _team, env  # noqa: F401 — 같은 가짜 People in SAIT
+
+
+def _names(day, **kw):
+    return [r['성명'] for r in lt.roster(day, **kw)]
+
+
+def test_roster_by_post_and_title_periods():
+    a = store.create_person('가팀장', role='leader', source_id='A1')
+    b = store.create_person('나마스터', role='leader', source_id='B1')
+    lt.add_term(a['id'], lt.POST, '그룹장', '2024-01-01', '2025-06-30', org_levels={1: 'AI센터', 2: 'AI팀'}, layer=2,
+                values={'과제구분': '선행'})
+    lt.add_term(a['id'], lt.POST, 'PM', '2025-07-01', '', org_levels={1: 'AI센터', 2: 'AI팀', 3: '비전파트'}, layer=3,
+                values={'과제구분': '양산'})
+    lt.add_term(b['id'], lt.TITLE, 'R.Master', '2025-01-01', '')
+    assert _names('2023-12-31') == []
+    r = {x['성명']: x for x in lt.roster('2024-06-01')}
+    assert list(r) == ['가팀장']
+    g = r['가팀장']
+    assert (g['Platform'], g['그룹'], g['과제/파트명']) == ('AI센터', 'AI팀', '')
+    assert g['보직장'] == 'O' and g['그룹장/PL'] == 'O' and g['PM/파트장'] == '' and g['직책구분'] == '보직장'
+    assert g['과제구분'] == '선행' and g['보직 수행시작일'] == '2024-01-01' and g['보직 수행기간'] == '0.4년'
+    r = {x['성명']: x for x in lt.roster('2025-08-01')}
+    assert set(r) == {'가팀장', '나마스터'}
+    assert r['가팀장']['과제/파트명'] == '비전파트' and r['가팀장']['PM/파트장'] == 'O' and r['가팀장']['과제구분'] == '양산'
+    m = r['나마스터']
+    assert m['직책구분'] == 'R.Master' and m['보직장'] == '' and m['직책 수행시작일'] == '2025-01-01'
+    assert m['직책 수행기간'] == '0.6년'
+    # 칸 고치기 — 그날 기간의 값으로 (다른 기간은 그대로), 사람 칸은 사람에게
+    lt.set_cell('2025-08-01', a['id'], '과제명', '비전 과제')
+    lt.set_cell('2025-08-01', a['id'], 'Knox ID', 'ga.tj')
+    assert lt.roster_row(a['id'], '2025-08-01')['과제명'] == '비전 과제'
+    assert lt.roster_row(a['id'], '2024-06-01')['과제명'] == '' and lt.roster_row(a['id'], '2024-06-01')['Knox ID'] == 'ga.tj'
+    lt.set_cell('2025-08-01', a['id'], '보직 수행시작일', '2025.7.15')
+    assert lt.roster_row(a['id'], '2025-08-01')['보직 수행시작일'] == '2025-07-15'
+    lt.set_cell('2025-08-01', b['id'], '직책구분', 'Master')
+    assert lt.roster_row(b['id'], '2025-08-01')['직책구분'] == 'Master'
+    with pytest.raises(ValueError, match='기간'):
+        lt.set_cell('2025-08-01', a['id'], '보직장', '')
+    # 명단에서 빼기 — 그날부터 (전날로 끝), 다시 넣기 — 지난 기간을 이어서
+    assert lt.leave([a['id']], '2026-01-01') == ['가팀장']
+    assert _names('2025-12-31') == ['가팀장', '나마스터'] and _names('2026-01-01') == ['나마스터']
+    assert '가팀장' in _names('2026-01-01', include_former=True)
+    assert lt.join([a['id']], '2026-03-01') == ['가팀장']
+    again = lt.roster_row(a['id'], '2026-03-01')
+    assert again['과제/파트명'] == '비전파트' and again['보직 수행시작일'] == '2026-03-01' and again['과제명'] == '비전 과제'
+    assert lt.roster_row(a['id'], '2026-02-01') is None
+    with pytest.raises(ValueError):
+        lt.add_term(a['id'], lt.POST, '', '2026-05-01', '2026-04-01')
+    with pytest.raises(ValueError):
+        lt.add_term(b['id'], lt.TITLE, '', '2026-05-01')
+
+
+def test_sait_history_to_terms_and_first_time_seed():
+    leader_sync.sync_leaders()  # 처음 — 지금 명단(서마스터 R.Master 포함)도 기간으로
+    by = {r['성명']: r for r in lt.roster(date.today().isoformat())}
+    assert set(by) == {'박팀장', '정그룹', '서마스터'}
+    park = by['박팀장']
+    assert park['보직 수행시작일'] == '2026-06-30' and park['그룹'] == 'AI팀' and park['구분'] == 'R&D'
+    assert by['정그룹']['플랫폼장/팀장'] == 'O' and by['정그룹']['그룹장/PL'] == 'O'  # 두 조직 — 그룹장·팀장
+    assert by['서마스터']['직책구분'] == 'R.Master'  # R.Master 는 직접 지정(처음엔 지금 명단에서)
+    # 지난 직책자(최예전 — 조직이 없어짐)는 지난 리더로 만들어 그때 명단에
+    assert set(_names('2026-07-15')) == {'박팀장', '최예전', '서마스터'}  # 서마스터 — 시작일 모름(비움)
+    choi = next(r for r in lt.roster('2026-07-15') if r['성명'] == '최예전')
+    assert choi['그룹'] == '소재팀' and choi['보직 수행시작일'] == '2026-06-30'
+    assert lt.roster_row(choi['id'], '2026-09-30') is None  # 9/30 스냅샷에서 조직이 지워짐 → 9/29 까지
+    # 고친 기간은 다시 불러와도 그대로, 고치지 않은 불러온 기간은 새로
+    pid = park['id']
+    post = next(t for t in lt.terms_of(pid) if t['kind'] == lt.POST)
+    lt.update_term(post['id'], start='2026-01-01')
+    lt.set_cell('', pid, '과제구분', '선행')
+    leader_sync.sync_leaders()
+    posts = [t for t in lt.terms_of(pid) if t['kind'] == lt.POST]
+    assert len(posts) == 1 and posts[0]['start'] == '2026-01-01' and posts[0]['edited']
+    assert lt.roster_row(pid)['과제구분'] == '선행'
+    # 임원 — researchers 의 임원 직급 달로 '임원/Master' 직책 (지금 임원이면 끝 없음)
+    kim = store.create_person('김영수', position='부사장', role='exec', source_id='E001')
+    leader_sync.sync_terms()
+    t = [t for t in lt.terms_of(kim['id']) if t['kind'] == lt.TITLE]
+    assert [(x['title'], x['start'], x['end']) for x in t] == [('임원/Master', '2026-09-01', '')]
+    k = lt.roster_row(kim['id'], '2026-09-30')
+    assert k['직책구분'] == '임원/Master' and k['플랫폼장/팀장'] == 'O'  # 센터장 보직도 함께
+
+
+def test_seed_without_sait_keeps_current_list(monkeypatch):
+    a = leaders.add_leader('한직접', '파트장', '경영지원팀')
+    leaders.save_status(a['id'], '과제구분', '기반')
+    leaders.save_status(a['id'], '직책구분', 'R.Master')
+    assert lt.seed_from_current() == 1 and lt.seed_from_current() == 0
+    r = lt.roster_row(a['id'])
+    assert r['직책구분'] == 'R.Master' and r['과제구분'] == '기반'
+    assert lt.roster_row(a['id'], '2000-01-01')['성명'] == '한직접'  # 시작일을 모르면 비워 — 어느 기준일에도

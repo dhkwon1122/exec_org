@@ -357,6 +357,28 @@ class LeaderSnapshot(Base):
     saved_at = Column(DateTime, default=_now)
 
 
+class LeaderTerm(Base):
+    """리더급 기간 — 보직(조직장: 조직과 연동) 또는 직책(임원/Master·R.Master 등) 하나를 맡은 기간 (services/leader_terms.py).
+    기준일 명단 = 그날 걸친 기간이 있는 사람. 과제구분·과제명처럼 손으로 넣는 칸은 기간마다(values)."""
+    __tablename__ = 'leader_terms'
+
+    id = Column(Integer, primary_key=True)
+    person_id = Column(Integer, ForeignKey('people.id', ondelete='CASCADE'), nullable=False, index=True)
+    kind = Column(String(10), nullable=False, default='보직')  # '보직' | '직책'
+    title = Column(String(100), default='')  # 보직: 직책명(플랫폼장·그룹장·PL·PM·파트장…) / 직책: 임원/Master·R.Master…
+    dep_id = Column(String(50), default='')  # 보직: People in SAIT 조직 id (team_refer.dep_id)
+    org = Column(String(200), default='')  # 보직: 맡은 조직 이름
+    org_levels = Column(Text, default='')  # 보직: JSON {"1": Platform, "2": 그룹, "3": 과제/파트} — 그때 조직 경로
+    layer = Column(Integer, default=0)  # 보직: 맡은 조직 단계 (1 플랫폼/팀 · 2 그룹 · 3 파트)
+    start = Column(String(10), default='')  # YYYY-MM-DD
+    end = Column(String(10), default='')  # YYYY-MM-DD (그날까지 맡음) — 비면 지금도
+    source = Column(String(10), default='manual')  # 'sait' 불러옴 | 'manual' 직접
+    edited = Column(Boolean, nullable=False, default=False)  # 불러온 기간을 사람이 고침 → 다시 불러와도 그대로
+    values = Column(Text, default='')  # JSON {칸: 값} — 이 기간에 손으로 넣은 칸 (과제구분·과제명·더한 칸…)
+    note = Column(String(300), default='')
+    updated_at = Column(DateTime, default=_now, onupdate=_now)
+
+
 class HistoryTask(Base):
     """한 이력이 여러 업무에 걸칠 때 — 이력의 업무(history.task_id) 말고 함께 걸친 다른 업무들.
     걸친 업무마다 그 업무의 이력 목록에 같이 보인다."""

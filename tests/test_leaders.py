@@ -270,6 +270,7 @@ def test_platform_group_dept_come_from_own_record_by_sid(env):
     assert st['플랫폼장/팀장'] == 'O'  # 보직은 맡은 조직 기준 그대로
     leader_sync.sync_leaders()
     jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
+    base = jung['Platform']  # 보직 기간의 조직(맡은 조직)
     # People in SAIT 에서 읽는 칸도 고칠 수 있다 — 고친 값이 앞서고, 다시 불러와도 유지, 비우면 SAIT 값으로
     leaders.save_status(jung['id'], 'Platform', '다른플랫폼')
     leaders.save_status(jung['id'], '과제구분', '국책')
@@ -279,7 +280,7 @@ def test_platform_group_dept_come_from_own_record_by_sid(env):
     assert {x['성명']: x for x in leaders.list_status()}['정그룹']['Platform'] == '다른플랫폼'
     leaders.save_status(jung['id'], 'Platform', '')
     jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
-    assert jung['Platform'] == 'AI센터' and jung['edited'] == ['과제구분']
+    assert jung['Platform'] == base and jung['edited'] == ['과제구분']
     with pytest.raises(ValueError, match='계산하는 칸'):
         leaders.save_status(jung['id'], '보직 수행기간', '3년')
     # 사번으로 직접 추가하면 바로 채워진다 (불러오기 전에도)
@@ -429,14 +430,13 @@ def test_leader_status_versions_by_valid_date():
     assert v2['count'] == 3
 
 
-def test_save_if_changed_keeps_one_version_a_day():
+def test_versions_are_only_saved_on_purpose():
+    """명단은 기간으로 계산 — 확정본(버전)은 사람이 저장할 때만 남는다."""
     from services import leader_versions, leaders, store
     a = store.create_person('가리더', role='leader', source_id='L1')
-    assert leader_versions.save_if_changed(note='SAIT 불러오기')['count'] == 1
-    assert leader_versions.save_if_changed() is None  # 그대로면 남기지 않음
+    assert leader_versions.save_if_changed(note='SAIT 불러오기') is None
     leaders.save_status(a['id'], '과제구분', '선행')
-    v = leader_versions.save_if_changed(note='엑셀 업로드')
-    assert v['note'] == '엑셀 업로드' and len(leader_versions.list_versions()) == 1  # 오늘 버전을 바꿈
+    assert leader_versions.save_if_changed(note='엑셀 업로드') is None and leader_versions.list_versions() == []
 
 
 def test_roster_removal_keeps_people_and_can_be_undone():
@@ -457,42 +457,40 @@ def test_roster_removal_keeps_people_and_can_be_undone():
 
 
 def test_edit_roster_by_reference_date():
-    from services import leader_versions, leaders, store
+    from services import leader_terms, leader_versions, leaders, store
     a = store.create_person('가리더', role='leader', source_id='L1')
     b = store.create_person('나리더', role='leader', source_id='L2')
-    # 버전이 없으면 지금 명단을 가져와 보여 주고, 고치면 그 기준일 버전이 생긴다
+    # 어느 기준일이든 기간으로 계산한 명단 — 버전은 생기지 않는다
     rows, src = leader_versions.rows_for('2026-03-01')
-    assert src == 'live' and len(rows) == 2 and leader_versions.get('2026-03-01') is None
+    assert src == 'terms' and len(rows) == 2 and leader_versions.get('2026-03-01') is None
     leader_versions.edit_cell('2026-03-01', str(a['id']), '과제구분', '선행')
-    assert leader_versions.rows_for('2026-03-01')[1] == 'version'
-    # 그 뒤 기준일은 전 버전을 가져온다 — 거기서 사람을 빼도 3월 버전·사람은 그대로
-    rows, src = leader_versions.rows_for('2026-07-01')
-    assert src == 'from:2026-03-01' and next(r for r in rows if r['성명'] == '가리더')['과제구분'] == '선행'
-    v = leader_versions.remove('2026-07-01', [str(b['id'])])
-    assert v['count'] == 1 and leader_versions.get('2026-03-01')['count'] == 2 and store.get_person(b['id'])
-    # 빠졌던 사람을 그 기준일 명단에 다시 넣기 — 가장 가까운 지난 버전의 줄로
-    leader_versions.add('2026-07-01', [b['id']])
-    assert sorted(r['성명'] for r in leader_versions.get('2026-07-01')['rows']) == ['가리더', '나리더']
-    # 계산 칸은 못 고치고, 명단에 없는 사람 칸도 못 고친다
+    assert leader_versions.list_versions() == []
+    rows, _ = leader_versions.rows_for('2026-07-01')  # 같은 기간이라 그 뒤 기준일에도
+    assert next(r for r in rows if r['성명'] == '가리더')['과제구분'] == '선행'
+    # 7월부터 빼기 — 3월 명단·사람은 그대로
+    assert leader_versions.remove('2026-07-01', [str(b['id'])]) == ['나리더']
+    assert [r['성명'] for r in leader_versions.rows_for('2026-07-01')[0]] == ['가리더']
+    assert len(leader_versions.rows_for('2026-03-01')[0]) == 2 and store.get_person(b['id'])
+    # 다시 넣기 — 지난 기간을 그날부터 이어서
+    assert leader_versions.add('2026-09-01', [b['id']]) == ['나리더']
+    assert sorted(r['성명'] for r in leader_versions.rows_for('2026-09-01')[0]) == ['가리더', '나리더']
+    assert [r['성명'] for r in leader_versions.rows_for('2026-08-01')[0]] == ['가리더']
+    # 계산 칸은 못 고친다
     with pytest.raises(ValueError):
         leader_versions.edit_cell('2026-07-01', str(a['id']), '보직 수행기간', '3년')
-    leader_versions.remove('2026-07-01', [str(b['id'])])
-    with pytest.raises(ValueError, match='명단에 없습니다'):
-        leader_versions.edit_cell('2026-07-01', str(b['id']), '과제구분', 'x')
-    # 보직 수행기간은 기준일로 계산
-    leader_versions.edit_cell('2026-07-01', str(a['id']), '보직 수행시작일', '2025.7.1')
-    r = leader_versions.get('2026-07-01')['rows'][0]
-    assert (r['보직 수행시작일'], r['보직 수행기간']) == ('2025-07-01', '1.0년')
+    # 보직 기간을 넣으면 보직 수행시작일·기간이 그 기준일로 계산된다
+    leader_terms.add_term(a['id'], leader_terms.POST, '파트장', '2025-07-01', org_levels={3: '비전파트'}, layer=3)
+    r = leader_terms.roster_row(a['id'], '2026-07-01')
+    assert (r['보직 수행시작일'], r['보직 수행기간'], r['과제/파트명'], r['PM/파트장']) == ('2025-07-01', '1.0년', '비전파트', 'O')
     assert {c['id'] for c in leaders.people_choices()} == {a['id'], b['id']}
 
 
 def test_columns_per_reference_date(tmp_path, monkeypatch):
-    from datetime import date
     from services import leader_versions, leaders, store
     monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
     a = store.create_person('가리더', role='leader', source_id='L1')
     assert leaders.live_columns() == leaders.STATUS_COLUMNS
-    # 오늘 기준: 칸을 숨기고 '승진 예정' 칸을 더해 값을 적는다
+    # 칸을 숨기고 '승진 예정' 칸을 더해 값을 적는다
     cols = ['성명', 'CL', '직책구분', '승진 예정']
     leader_versions.set_columns('', cols)
     assert leaders.live_columns() == cols
@@ -501,53 +499,51 @@ def test_columns_per_reference_date(tmp_path, monkeypatch):
     assert row['승진 예정'] == '2027 상무'
     with pytest.raises(ValueError, match='없는 칸'):
         leaders.save_status(a['id'], '아무 칸', 'x')
-    # 지난 기준일 — 버전이 없으면 오늘 칸을 가져오고, 칸을 바꾸면 그날 버전만
+    # 확정본이 없는 기준일은 지금 칸 — 칸을 바꾸면 지금 칸이 바뀐다 (버전은 생기지 않음)
     assert leader_versions.columns_for('2026-03-01') == cols
+    leader_versions.set_columns('2026-03-01', ['성명', 'CL', '승진 예정'])
+    assert leaders.live_columns() == ['성명', 'CL', '승진 예정'] and leader_versions.list_versions() == []
+    # 확정본의 칸은 그 확정본에만
+    leader_versions.save('2026-03-01')
     leader_versions.set_columns('2026-03-01', ['성명', 'CL', 'Platform'])
     v = leader_versions.get('2026-03-01')
-    assert v['columns'] == ['성명', 'CL', 'Platform'] and leaders.live_columns() == cols
-    # 그 뒤 기준일은 3월 칸을 물려받는다, 엑셀도 그 칸으로
-    assert leader_versions.columns_for('2026-06-01') == ['성명', 'CL', 'Platform']
+    assert v['columns'] == ['성명', 'CL', 'Platform'] and leaders.live_columns() == ['성명', 'CL', '승진 예정']
+    assert leader_versions.columns_for('2026-06-01') == ['성명', 'CL', '승진 예정']
     from openpyxl import load_workbook
     import io
     ws = load_workbook(io.BytesIO(leader_versions.export_xlsx(v))).active
     assert [c.value for c in ws[1]] == ['성명', 'CL', 'Platform']
-    # 숨겨도 값은 남는다 — 더한 칸을 빼도 다시 넣으면 그대로
+    # 숨겨도 값은 남는다
     leader_versions.set_columns('', ['성명', 'CL'])
     assert next(r for r in leaders.list_status() if r['id'] == a['id'])['승진 예정'] == '2027 상무'
-    assert '승진 예정' in leader_versions.known_columns() or leaders.custom_columns() == []
-    # 성명은 늘 남는다, 오늘 버전 자동 저장도 오늘 칸으로
     assert leaders.clean_columns(['CL']) == ['성명', 'CL']
-    leader_versions.save_if_changed()
-    assert leader_versions.get(date.today().isoformat())['columns'] == ['성명', 'CL']
-    # 그날 칸에 있는 더한 칸은 그 버전에서 고칠 수 있다
-    leader_versions.set_columns('2026-03-01', ['성명', '비고'])
+    # 더한 칸 값은 기준일 기간에 — 지난 기준일에서 고쳐도
+    leader_versions.set_columns('', ['성명', '비고'])
     leader_versions.edit_cell('2026-03-01', str(a['id']), '비고', '휴직 복귀')
-    assert leader_versions.get('2026-03-01')['rows'][0]['비고'] == '휴직 복귀'
-    with pytest.raises(ValueError):
-        leader_versions.edit_cell('2026-03-01', str(a['id']), 'CL', 'CL5')  # 그날 숨긴 칸
+    assert leader_versions.rows_for('2026-03-01')[0][0]['비고'] == '휴직 복귀'
 
 
 def test_row_refresh_after_edit_shows_saved_values():
     import json
     import app  # noqa: F401 — 페이지 등록
     from pages import leaders as page
-    from services import leaders, store
+    from services import leader_terms, leaders, store
     from services.db import Person
     a = store.create_person('가리더', role='leader', source_id='L1')
     with db.SessionLocal() as s:
         s.get(Person, a['id']).leader_info = json.dumps({'Platform': 'AI센터'}, ensure_ascii=False)
         s.commit()
     assert leaders.sait_values(a['id'])['Platform'] == 'AI센터'
+    leader_terms.add_term(a['id'], leader_terms.POST, '팀장', '2022-01-01', org_levels={1: 'AI센터'}, layer=1)
     cols = ['성명', 'Platform', '보직 수행시작일', '보직 수행기간']
     saved, errors = page._save_cells('', a['id'], {'Platform': 'DS부문', '보직 수행시작일': '2023.3.1', '없는칸': 'x'}, '나')
     assert saved == ['Platform', '보직 수행시작일'] and errors and '없는칸' in errors[0]
     row = page._fresh_row('', a['id'], cols)
     assert row['Platform'] == 'DS부문' and '|Platform|' in row['ov'] and row['보직 수행시작일'] == '2023-03-01'
     assert row['보직 수행기간'].endswith('년') and row['edit'] == '✎'
-    page._save_cells('', a['id'], {'Platform': ''}, '나')  # 비우면 SAIT 값으로
+    page._save_cells('', a['id'], {'Platform': ''}, '나')  # 비우면 보직 기간의 조직으로
     row = page._fresh_row('', a['id'], cols)
-    assert row['Platform'] == 'AI센터' and row['ov'] == '||'
+    assert row['Platform'] == 'AI센터' and '|Platform|' not in row['ov']
 
 
 def test_move_rows_today_and_by_reference_date(tmp_path, monkeypatch):
@@ -567,19 +563,21 @@ def test_move_rows_today_and_by_reference_date(tmp_path, monkeypatch):
     assert names()[-1] == '라'
     leaders.reset_order()
     assert names() == ['가', '나', '다', '라']
-    # 기준일 버전 — 그날 명단에서만 순서가 바뀐다
+    # 지난 기준일 명단에서 옮겨도 같은 순서 (사람 순서는 하나)
     rows, _ = leader_versions.rows_for('2026-03-01')
     first = leader_versions.row_key(rows[0])
-    v = leader_versions.move('2026-03-01', [first], up=False)
-    assert leader_versions.row_key(leader_versions.get('2026-03-01')['rows'][1]) == first
-    assert v['count'] == 4 and d['id']
+    leader_versions.move('2026-03-01', [first], up=False)
+    assert leader_versions.row_key(leader_versions.rows_for('2026-03-01')[0][1]) == first
+    assert names()[1] == rows[0]['성명'] and d['id']
 
 
-def test_overwrite_reference_date_from_excel():
-    from services import leader_versions, store
+def test_overwrite_reference_date_from_excel(tmp_path, monkeypatch):
+    from services import leader_terms, leader_versions, leaders, store
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
     a = store.create_person('가리더', role='leader', source_id='00000001')
-    store.create_person('나리더', role='leader', source_id='00000002')
-    leader_versions.save('2026-03-01')  # 원래 그날 명단: 가·나
+    b = store.create_person('나리더', role='leader', source_id='00000002')
+    leader_terms.ensure()
+    leader_terms.add_term(a['id'], leader_terms.POST, '파트장', '2025-01-01', org_levels={3: '비전파트'}, layer=3)
     table = {'headers': ['사원번호', '성명', 'CL', '보직 수행시작일', '승진 예정'],
              'rows': [['1', '가리더', 'CL4', '2024.3.1', '상무'],  # 엑셀이 앞 0 을 지운 사번
                       ['', '없는사람', 'CL3', '', ''],
@@ -588,13 +586,14 @@ def test_overwrite_reference_date_from_excel():
     assert (up['matched'], up['unmatched'], up['skipped']) == (1, ['없는사람'], 1)
     assert up['columns'] == ['사원번호', '성명', 'CL', '보직 수행시작일', '승진 예정']
     assert up['rows'][0]['person_id'] == a['id'] and up['rows'][0]['보직 수행시작일'] == '2024-03-01'
-    v = leader_versions.replace_from_upload('2026-03-01', up, by='나')
-    got = leader_versions.get('2026-03-01')
-    assert v['count'] == 2 and [r['성명'] for r in got['rows']] == ['가리더', '없는사람']  # 나리더는 빠짐
-    assert got['rows'][0]['보직 수행기간'] == '2.0년' and got['columns'][-1] == '승진 예정'
-    # 이름 없는 줄도 고칠 수 있다 (이름으로 줄을 찾음)
-    leader_versions.edit_cell('2026-03-01', 'name:없는사람', 'CL', 'CL4')
-    assert leader_versions.get('2026-03-01')['rows'][1]['CL'] == 'CL4'
+    r = leader_versions.replace_from_upload('2026-03-01', up, by='나')
+    # 나리더는 그날부터 빠지고, 앱에 없는 사람은 넣지 못한다고 알려 준다
+    assert r['count'] == 1 and any('없는사람' in e for e in r['errors'])
+    got = leader_terms.roster_row(a['id'], '2026-03-01')
+    assert (got['CL'], got['보직 수행시작일'], got['보직 수행기간'], got['승진 예정']) == ('CL4', '2024-03-01', '2.0년', '상무')
+    assert '승진 예정' in leaders.live_columns()
+    assert leader_terms.roster_row(b['id'], '2026-03-01') is None and leader_terms.roster_row(b['id'], '2026-02-28')
+    assert leader_versions.list_versions() == []  # 확정본은 따로 저장할 때만
     with pytest.raises(ValueError, match='성명'):
         leader_versions.read_upload({'headers': ['이름', '부서'], 'rows': [['a', 'b']]})
 
@@ -644,7 +643,6 @@ def test_version_overwrite_value_by_value():
     from services import leader_versions, store
     a = store.create_person('가리더', role='leader', source_id='00000001')
     store.create_person('나리더', role='leader', source_id='00000002')
-    leader_versions.save('2026-03-01')
     leader_versions.edit_cell('2026-03-01', str(a['id']), 'CL', 'CL3')
     up = leader_versions.read_upload({'headers': ['사원번호', '성명', 'CL', '과제구분'],
                                       'rows': [['1', '가리더', 'CL4', '선행'], ['', '새사람', 'CL2', '']]})
@@ -655,11 +653,11 @@ def test_version_overwrite_value_by_value():
     assert ch['name:새사람|__add']['kind'] == '새 사람'
     removed = [c for c in ch.values() if c['kind'] == '빠지는 사람']
     assert [c['name'] for c in removed] == ['나리더']
-    # CL 변경과 나리더 빼기는 반영하지 않음 → CL 은 CL3 그대로, 나리더는 남는다 (엑셀 순서 뒤에)
-    v = leader_versions.replace_from_upload('2026-03-01', up, skip={f'{k}|CL', removed[0]['key']})
-    got = leader_versions.get('2026-03-01')['rows']
-    assert [r['성명'] for r in got] == ['가리더', '새사람', '나리더'] and v['count'] == 3
-    assert (got[0]['CL'], got[0]['과제구분']) == ('CL3', '선행')
+    # CL 변경과 나리더 빼기는 반영하지 않음 → CL 은 CL3 그대로, 나리더는 남는다
+    r = leader_versions.replace_from_upload('2026-03-01', up, skip={f'{k}|CL', removed[0]['key']})
+    got = {x['성명']: x for x in leader_versions.rows_for('2026-03-01')[0]}
+    assert sorted(got) == ['가리더', '나리더'] and r['count'] == 2
+    assert (got['가리더']['CL'], got['가리더']['과제구분']) == ('CL3', '선행')
 
 
 def test_rename_columns(tmp_path, monkeypatch):
@@ -704,7 +702,7 @@ def test_search_all_sait_people_and_add_to_roster(env):
     pid2, what2 = leaders.person_for_sait('L004', '한직접', 'CL3', '경영지원', on_roster=False)
     assert what2 == '새로 넣음' and '한직접' not in [r['성명'] for r in leaders.list_status()]
     leader_versions.add('2026-03-01', [pid2])
-    assert '한직접' in [r['성명'] for r in leader_versions.get('2026-03-01')['rows']]
+    assert '한직접' in [r['성명'] for r in leader_versions.rows_for('2026-03-01')[0]]
     # 지난 리더를 오늘 명단에 다시 넣으면 되돌린다
     assert leaders.person_for_sait('L004', '한직접')[1] == '명단으로 되돌림'
     assert '한직접' in [r['성명'] for r in leaders.list_status()]
@@ -741,35 +739,36 @@ def test_row_editor_shows_other_leaders_values_as_options():
 
 
 def test_save_view_as_other_valid_date_and_delete():
-    """보이는 명단을 다른 기준일로 저장(있으면 덮어쓰기) · 기준일 버전 지우기."""
+    """보이는 명단을 기준일 확정본으로 저장(있으면 덮어쓰기) · 확정본 지우기."""
     from datetime import date
 
-    from services import leader_versions, leaders, store
+    from services import leader_terms, leader_versions, leaders, store
     a = store.create_person('가리더', role='leader', source_id='L1')
     store.create_person('나리더', role='leader', source_id='L2')
+    leader_terms.ensure()  # 처음 화면을 열 때처럼 — 지금 명단으로 기간을 만든다
     leaders.save_status(a['id'], '과제구분', '선행')
-    leaders.save_status(a['id'], '보직 수행시작일', '2020-01-01')
-    # 오늘(지금 명단) → 2025-01-01 버전, 보직 수행기간은 그 날짜 기준
+    leader_terms.add_term(a['id'], leader_terms.POST, '파트장', '2020-01-01', org_levels={3: '비전파트'}, layer=3)
+    # 오늘 명단 → 2025-01-01 확정본, 그날 기간으로 계산 (보직 수행기간은 그 날짜 기준)
     v = leader_versions.save_as('', '2025-01-01', by='나', note='연초')
     assert (v['valid_date'], v['count'], v['note']) == ('2025-01-01', 2, '연초')
     row = next(r for r in leader_versions.get('2025-01-01')['rows'] if r['성명'] == '가리더')
     assert row['과제구분'] == '선행' and row['보직 수행기간'] == leaders.tenure_years('2020-01-01', today=date(2025, 1, 1))
-    # 그 기준일 명단에서 한 명 빼고 → 다른 날짜로 저장, 원래 버전은 그대로
+    # 확정본은 저장한 그대로 — 명단이 바뀌어도
     leader_versions.remove('2025-01-01', [str(a['id'])])
+    assert leader_versions.get('2025-01-01')['count'] == 2
     v2 = leader_versions.save_as('2025-01-01', '2025-07-01')
-    assert v2['count'] == 1 and leader_versions.get('2025-01-01')['count'] == 1
-    assert leader_versions.get('2025-07-01')['note'] == ''
+    assert v2['count'] == 1 and leader_versions.get('2025-07-01')['note'] == ''
     # 있는 날짜에 덮어쓰기 — 메모는 비우면 그대로
     leader_versions.save('2025-03-01', note='3월', rows=[])
     v3 = leader_versions.save_as('', '2025-03-01')
-    assert v3['count'] == 2 and v3['note'] == '3월'
-    with pytest.raises(ValueError):  # 지난 기준일 명단으로 오늘(지금 명단)을 덮지 않는다
+    assert v3['count'] == 1 and v3['note'] == '3월'
+    with pytest.raises(ValueError):  # 지난 기준일 명단으로 오늘을 덮지 않는다
         leader_versions.save_as('2025-01-01', date.today().isoformat())
     with pytest.raises(ValueError):
         leader_versions.save_as('', '')
     leader_versions.delete('2025-03-01')
     assert [x['valid_date'] for x in leader_versions.list_versions()] == ['2025-07-01', '2025-01-01']
-    assert len(leaders.list_status()) == 2  # 사람·지금 명단은 그대로
+    assert store.get_person(a['id']) is not None  # 사람은 그대로
 
 
 def test_export_file_name_and_list_follow_valid_date(env):
@@ -789,7 +788,7 @@ def test_export_file_name_and_list_follow_valid_date(env):
     names = [c.value for c in ws['A'][1:]] + [c.value for row in ws.iter_rows(min_row=2) for c in row]
     assert '나리더' in names and '가리더' not in names
     ws = load_workbook(io.BytesIO(leaders.export_xlsx([], day=today.isoformat())))['리더급 현황']
-    assert ws.max_row == 3  # 오늘 = 지금 명단 2명
+    assert ws.max_row == 2  # 오늘 — 2025-01-01 부터 빠진 가리더는 오늘도 없다 (나리더 1명)
     # 메일 — 첨부 이름·보낼 때 만드는 파일 모두 기준일
     d = leaders.draft_mail(['eval'], day='2025-01-01')
     assert d['attach_value'] == ['leaders::eval:2025-01-01'] and '2025-01-01 기준' in d['subject']
