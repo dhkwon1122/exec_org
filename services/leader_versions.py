@@ -384,6 +384,23 @@ def add(day: str, person_ids: list, by: str = '') -> dict:
     return _edit(day, by, change)
 
 
+def save_as(src_day: str, target: str, by: str = '', note: str = '') -> dict:
+    """보고 있는 기준일(src_day — 비었거나 오늘이면 지금 명단)의 명단·칸을 다른 기준일(target) 버전으로 저장.
+    target 에 버전이 있으면 덮어쓴다. 보직 수행기간은 target 날짜로 다시 센다. 원래 기준일 버전은 그대로."""
+    target = _check_date(target)
+    today = date.today().isoformat()
+    src_live = not src_day or src_day[:10] == today
+    if target == today and not src_live:
+        raise ValueError('오늘 기준은 지금 명단 그대로입니다 — 오늘 명단은 오늘 기준 화면에서 고치세요.')
+    if src_live:
+        rows, cols = current_rows(target), leaders.live_columns()
+    else:
+        src, _ = rows_for(src_day)
+        rows, cols = [_with_tenure(r, target) for r in src], columns_for(src_day)
+    prev = get(target)
+    return save(target, by=by, note=note or (prev['note'] if prev else ''), rows=rows, columns=cols)
+
+
 def keep(day: str, by: str = '', note: str = '') -> dict:
     """보이는 그대로(가져온 줄이면 그 줄로) 기준일 버전을 저장."""
     rows, _ = rows_for(day)

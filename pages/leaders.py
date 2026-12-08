@@ -164,6 +164,21 @@ def layout(**_):
                 dbc.Button([html.I(className='bi bi-trash me-1'), '이 기준일 버전 지우기'], id='ld-ver-delete', size='sm',
                            color='danger', outline=True, style={'display': 'none'}),
             ], className='d-flex align-items-center flex-wrap gap-1'),
+            html.Div([
+                html.Span('지금 보이는 명단을', className='small text-muted'),
+                dbc.Input(id='ld-as-date', type='date', size='sm', style={'width': '160px'}),
+                dbc.Button([html.I(className='bi bi-save me-1'), '이 날짜 기준으로 저장'], id='ld-as-save', size='sm',
+                           color='primary', outline=True,
+                           title='보이는 명단·칸 그대로 고른 날짜의 버전으로 남깁니다 (그 날짜 버전이 있으면 덮어쓰기 — 먼저 묻습니다). '
+                                 '지금 보고 있는 기준일 버전은 그대로'),
+                html.Span(className='flex-grow-1'),
+                html.Span('저장된 기준일', className='small text-muted'),
+                dbc.Select(id='ld-del-ver', size='sm', style={'width': '230px'}, options=[], placeholder='지울 기준일 고르기'),
+                dbc.Button([html.I(className='bi bi-trash me-1'), '지우기'], id='ld-del-go', size='sm', color='danger',
+                           outline=True, title='고른 기준일 버전을 지웁니다 (먼저 묻습니다) — 사람·기록·다른 기준일은 그대로'),
+                dcc.ConfirmDialog(id='ld-as-confirm'), dcc.Store(id='ld-as-target'),
+                dcc.ConfirmDialog(id='ld-del-confirm'), dcc.Store(id='ld-del-target'),
+            ], className='d-flex align-items-center flex-wrap gap-1 mt-2 pt-2 border-top'),
             html.Div(id='ld-ver-info', className='small mt-2'),
             html.Div(id='ld-up-box', style={'display': 'none'}, className='mt-2', children=[
                 dcc.Upload(id='ld-ver-upload', multiple=False, accept='.xlsx,.xlsm,.xls,.csv',
@@ -318,9 +333,14 @@ def _diff_view(d: dict, title: str):
 @callback(Output('ld-ver', 'options'), Output('ld-ver-info', 'children'),
           Output('ld-ver-download', 'style'), Output('ld-ver-delete', 'style'), Output('ld-ver-save', 'style'),
           Output('ld-add-person', 'options'), Output('ld-add-person', 'value'), Output('ld-former', 'disabled'),
-          Output('ld-up-box', 'style'), Output('ld-order-reset', 'style'),
+          Output('ld-up-box', 'style'), Output('ld-order-reset', 'style'), Output('ld-del-ver', 'options'),
           Input('ld-refresh', 'data'), Input('ld-date', 'value'), Input('ld-info-refresh', 'data'))
 def versions(_, day, _info=None):
+    out = _versions(day)
+    return (*out, [o for o in out[0] if o['value']] or [{'label': '저장된 기준일 없음', 'value': '', 'disabled': True}])
+
+
+def _versions(day):
     """기준일 안내 — 그날 버전인지·가져온 것인지, 직전 버전과의 비교, 명단에 넣을 수 있는 사람."""
     vs = leader_versions.list_versions()
     opts = [{'label': '저장된 기준일로 이동…', 'value': ''}] + [
@@ -370,11 +390,11 @@ def jump(ver, today):
 
 @callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
           Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
-          Input('ld-ver-save', 'n_clicks'), Input('ld-ver-delete', 'n_clicks'), Input('ld-add-go', 'n_clicks'),
+          Input('ld-ver-save', 'n_clicks'), Input('ld-add-go', 'n_clicks'),
           State('ld-date', 'value'), State('ld-ver-note', 'value'), State('ld-add-person', 'value'),
           State('ld-refresh', 'data'), prevent_initial_call=True)
-def keep_version(_s, _d, _a, day, note, add_ids, r):
-    """이 기준일로 저장 · 이 기준일 버전 지우기 · 명단에 넣기."""
+def keep_version(_s, _a, day, note, add_ids, r):
+    """이 기준일로 저장 · 명단에 넣기."""
     nu = no_update
     if not (ctx.triggered and ctx.triggered[0]['value']):
         return (nu,) * 4
@@ -392,13 +412,83 @@ def keep_version(_s, _d, _a, day, note, add_ids, r):
             v = leader_versions.add(day, ids, by=by)
             return f"{day} 기준 명단에 넣었습니다 ({v['count']}명)" + (f" — {' · '.join(notes)}" if notes else '') + '.', \
                 True, 'success', (r or 0) + 1
-        if trig == 'ld-ver-delete':
-            leader_versions.delete(day)
-            return f'{day} 기준 버전을 지웠습니다 (사람·기록은 그대로).', True, 'secondary', (r or 0) + 1
         v = leader_versions.keep(day, by=by, note=note or '')
         return f"{v['valid_date']} 기준 버전으로 저장했습니다 ({v['count']}명).", True, 'success', (r or 0) + 1
     except ValueError as e:
         return str(e), True, 'warning', nu
+
+
+def _view_name(day: str) -> str:
+    return '오늘 기준 명단' if _is_today(day) else f'{day} 기준 명단'
+
+
+def _save_as(day: str, target: str, note: str, r):
+    try:
+        v = leader_versions.save_as(day or '', target, by=auth.current_name(), note=note or '')
+    except ValueError as e:
+        return str(e), True, 'warning', no_update
+    return f"{_view_name(day)}을 {v['valid_date']} 기준 버전으로 저장했습니다 ({v['count']}명). " \
+        f"'저장된 기준일로 이동…'에서 열 수 있습니다.", True, 'success', (r or 0) + 1
+
+
+@callback(Output('ld-as-confirm', 'displayed'), Output('ld-as-confirm', 'message'), Output('ld-as-target', 'data'),
+          Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('ld-as-save', 'n_clicks'), State('ld-as-date', 'value'), State('ld-date', 'value'),
+          State('ld-ver-note', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
+def ask_save_as(n, target, day, note, r):
+    """보이는 명단을 다른 기준일로 저장 — 그 날짜 버전이 있으면 덮어쓸지 먼저 묻는다."""
+    nu = no_update
+    if not n:
+        return (nu,) * 7
+    if not target:
+        return False, nu, nu, '저장할 날짜를 고르세요.', True, 'warning', nu
+    old = leader_versions.get(target)
+    if old is not None and target != (day or '')[:10]:
+        msg = (f"{target} 기준 버전({old['count']}명" + (f" · {old['note']}" if old['note'] else '') + ')이 이미 있습니다.\n'
+               f"{_view_name(day)}으로 덮어쓸까요?")
+        return True, msg, target, nu, nu, nu, nu
+    return (False, nu, nu, *_save_as(day, target, note, r))
+
+
+@callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('ld-as-confirm', 'submit_n_clicks'), State('ld-as-target', 'data'), State('ld-date', 'value'),
+          State('ld-ver-note', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
+def do_save_as(n, target, day, note, r):
+    if not n or not target:
+        return (no_update,) * 4
+    return _save_as(day, target, note, r)
+
+
+@callback(Output('ld-del-confirm', 'displayed'), Output('ld-del-confirm', 'message'), Output('ld-del-target', 'data'),
+          Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True),
+          Input('ld-del-go', 'n_clicks'), Input('ld-ver-delete', 'n_clicks'), State('ld-del-ver', 'value'),
+          State('ld-date', 'value'), prevent_initial_call=True)
+def ask_delete_version(_g, _v, picked, day):
+    """기준일 버전 지우기 — 늘 먼저 묻는다. 아래 '저장된 기준일'에서 고른 것, 또는 보고 있는 기준일(이 기준일 버전 지우기)."""
+    nu = no_update
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 6
+    target = (day if ctx.triggered_id == 'ld-ver-delete' else picked) or ''
+    v = leader_versions.get(target) if target else None
+    if v is None:
+        return False, nu, nu, '지울 기준일 버전을 고르세요.', True, 'warning'
+    msg = (f"{v['valid_date']} 기준 버전({v['count']}명" + (f" · {v['note']}" if v['note'] else '') + ')을 지울까요?\n'
+           '사람·기록과 다른 기준일 버전은 그대로이고, 이 날짜는 그 전 기준일 명단을 따르게 됩니다.')
+    return True, msg, v['valid_date'], nu, nu, nu
+
+
+@callback(Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('ld-del-confirm', 'submit_n_clicks'), State('ld-del-target', 'data'), State('ld-refresh', 'data'),
+          prevent_initial_call=True)
+def do_delete_version(n, target, r):
+    if not n or not target:
+        return (no_update,) * 4
+    leader_versions.delete(target)
+    return f'{target} 기준 버전을 지웠습니다 (사람·기록·다른 기준일은 그대로).', True, 'secondary', (r or 0) + 1
 
 
 @callback(Output('ld-ver-dl', 'data'), Input('ld-ver-download', 'n_clicks'), State('ld-date', 'value'),
