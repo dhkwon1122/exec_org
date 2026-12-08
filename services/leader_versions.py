@@ -474,4 +474,5 @@ def export_xlsx(version: dict) -> bytes:
 
 
 def export_filename(version: dict) -> str:
-    return f"리더급현황_{version['valid_date'].replace('-', '')}.xlsx"
+    """'(25-0101) 대외비_SAIT 리더급 현황.xlsx' — 날짜는 버전의 기준일 (내려받는 날이 아니라)."""
+    return leaders.export_filename(version['valid_date'])
