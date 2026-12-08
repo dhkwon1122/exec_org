@@ -134,7 +134,7 @@ def test_post_holder_change_and_exec_leaving(env):
 
 
 def test_titles_are_only_exec_master_or_r_master():
-    """직책은 임원/Master · R.Master 둘뿐 — 그 밖에 적은 이름은 '일반', 보직이 있으면 '일반'은 보지 않는다."""
+    """직책은 임원/Master · R.Master · DE 뿐 — 그 밖에 적은 이름은 '일반', 보직이 있으면 '일반'은 보지 않는다."""
     assert [lt.norm_title(v) for v in ('R. Master', 'rmaster', '임원 / Master', 'Master', '수석', '')] == \
         ['R.Master', 'R.Master', '임원/Master', '일반', '일반', '']
     a = leaders.add_leader('가마스터', '', 'AI팀')
@@ -151,3 +151,5 @@ def test_titles_are_only_exec_master_or_r_master():
         lt.set_cell('', b['id'], '직책구분', '일반')
     t = lt.add_term(a['id'], lt.TITLE, '수석연구원', '2026-01-01')
     assert t['title'] == '일반'
+    assert lt.norm_title('de') == 'DE' and lt.add_term(a['id'], lt.TITLE, 'D.E', '2026-02-01')['title'] == 'DE'
+    assert lt.roster_row(a['id'], '2026-02-01')['직책구분'] == 'DE'

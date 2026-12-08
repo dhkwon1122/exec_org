@@ -23,7 +23,7 @@ _PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에
 
 def layout(**_):
     return html.Div(className='page-wide', children=[
-        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·R.Master·임원 — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
+        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·R.Master·DE — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
         dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
@@ -41,12 +41,12 @@ def layout(**_):
                                title='이 기준일부터 맡은 보직(조직장) 기간을 더합니다 — 조직·직책명은 표에서 적기'),
                     dbc.Button([html.I(className='bi bi-plus-lg me-1'), '직책'], id='le-add-title', size='sm',
                                color='secondary', outline=True, className='me-1',
-                               title='이 기준일부터 맡은 직책(R.Master 등) 기간을 더합니다'),
+                               title='이 기준일부터 맡은 직책(R.Master · DE) 기간을 더합니다 — 더한 뒤 직책 칸에서 고르기'),
                     html.Span(id='le-terms-msg', className='small ms-2'),
                 ], className='d-flex align-items-center flex-wrap mb-1'),
                 html.Div('칸을 고치면 바로 저장됩니다. 종료일을 비우면 지금도 맡고 있는 것. 기준일 명단은 그날 걸친 기간으로 '
                          '정해지고, 보직이면 조직(Platform·그룹·과제/파트)과 보직 수행시작일, 직책이면 직책구분과 '
-                         '직책 수행시작일이 여기서 나옵니다. 직책은 임원/Master · R.Master 둘뿐 (다른 이름은 \'일반\'으로). '
+                         '직책 수행시작일이 여기서 나옵니다. 직책은 임원/Master · R.Master · DE 뿐 (다른 이름은 \'일반\'으로). '
                          '불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
                          className='small text-muted mb-1'),
                 dash_table.DataTable(
@@ -699,7 +699,7 @@ def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
                 msg = f'{d}부터 보직을 더했습니다 — 조직·직책명을 고치세요.'
             else:
                 leader_terms.add_term(int(pid), leader_terms.TITLE, 'R.Master', d, '')
-                msg = f'{d}부터 직책(R.Master)을 더했습니다 — 직책 이름을 고치세요.'
+                msg = f'{d}부터 직책(R.Master)을 더했습니다 — DE 면 직책 칸을 DE 로 고치세요.'
         else:
             if prev is None:
                 return nu, nu, nu

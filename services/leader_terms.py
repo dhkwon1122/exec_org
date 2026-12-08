@@ -2,7 +2,7 @@
 
 - 보직: 조직과 연동 — 맡은 조직(dep_id·이름·조직 경로 Platform/그룹/과제·파트)과 직책명(플랫폼장·그룹장·PL·PM·파트장…),
   시작일~종료일. 기준일 표의 Platform·그룹·과제/파트명, 보직장·플랫폼장/팀장·그룹장/PL·PM/파트장 O, 보직 수행시작일·기간.
-- 직책: 임원/Master(People in SAIT 의 직급 CL 로) · R.Master 등(직접 지정) — 직책구분, 직책 수행시작일·기간.
+- 직책: 임원/Master(People in SAIT 의 직급 CL 로) · R.Master · DE(직접 지정) — 직책구분, 직책 수행시작일·기간.
 - 기준일 명단 = 그날(시작일 ≤ 기준일 ≤ 종료일) 걸친 보직이나 직책이 있는 사람.
 - 과제구분·과제명·구분·더한 칸처럼 손으로 넣는 칸은 기간마다(values) — 같은 사람도 보직이 바뀌면 값이 따로.
   기간에 값이 없으면 사람 칸(leader_manual → 불러온 leader_info)을 쓴다.
@@ -23,14 +23,14 @@ from services.db import LeaderTerm, Person
 
 POST, TITLE = '보직', '직책'
 KINDS = (POST, TITLE)
-TITLE_ORDER = ['임원/Master', 'R.Master']  # 직책구분 (앞이 우선)
-GENERAL = '일반'  # 직책 없이 명단에 남는 사람 — 직책은 임원/Master·R.Master 둘뿐, 그 밖의 이름은 모두 '일반'
+TITLE_ORDER = ['임원/Master', 'R.Master', 'DE']  # 직책구분 (앞이 우선)
+GENERAL = '일반'  # 직책 없이 명단에 남는 사람 — 직책은 임원/Master·R.Master·DE 뿐, 그 밖의 이름은 모두 '일반'
 TITLES = TITLE_ORDER + [GENERAL]
-_TITLE_ALIASES = {'임원master': '임원/Master', '임원': '임원/Master', 'rmaster': 'R.Master'}
+_TITLE_ALIASES = {'임원master': '임원/Master', '임원': '임원/Master', 'rmaster': 'R.Master', 'de': 'DE'}
 
 
 def norm_title(v: str) -> str:
-    """직책 이름 → 임원/Master · R.Master · 일반 (띄어쓰기·점·빗금·대소문자 무시, 그 밖은 '일반'). 빈 값은 그대로."""
+    """직책 이름 → 임원/Master · R.Master · DE · 일반 (띄어쓰기·점·빗금·대소문자 무시, 그 밖은 '일반'). 빈 값은 그대로."""
     v = str(v or '').strip()
     if not v:
         return ''
@@ -418,7 +418,7 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
         real = [t for t in titles if t['title'] != GENERAL]
         if value in ('', GENERAL):
             if real:
-                raise ValueError('직책(임원/Master·R.Master)을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.')
+                raise ValueError('직책(임원/Master·R.Master·DE)을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.')
             return
         if real:
             update_term(real[0]['id'], title=value)

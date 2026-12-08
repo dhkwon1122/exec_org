@@ -52,7 +52,7 @@ def head_layer(assignment: str, layer: int) -> int:
         if rx.search(assignment or ''):
             return n
     return layer
-KINDS = ('임원/Master', 'R.Master', '보직장', '일반')  # 직책구분 (앞이 우선)
+KINDS = ('임원/Master', 'R.Master', '보직장', '일반')  # 직책구분 (앞이 우선) — DE 는 직접 지정(services/leader_terms.py)
 
 __all__ = ['SyncError', 'is_available', 'fetch_leaders', 'sync_leaders', 'LEADERSHIP_DIMS', 'EVAL_KINDS',
            'LAYER_HEADS', 'KINDS', 'rmaster_positions']
