@@ -738,3 +738,35 @@ def test_row_editor_shows_other_leaders_values_as_options():
         assert page.pick_option([None, None, 1], ['선행', '양산', '기반']) == '기반'
     with ctx_with({'type': 'le-o', 'col': '과제구분', 'v': 0}):  # 칸이 새로 그려질 때(눌린 적 없음)는 그대로
         assert page.pick_option([None, None, None], ['선행', '양산', '기반']) is page.no_update
+
+
+def test_save_view_as_other_valid_date_and_delete():
+    """보이는 명단을 다른 기준일로 저장(있으면 덮어쓰기) · 기준일 버전 지우기."""
+    from datetime import date
+
+    from services import leader_versions, leaders, store
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    store.create_person('나리더', role='leader', source_id='L2')
+    leaders.save_status(a['id'], '과제구분', '선행')
+    leaders.save_status(a['id'], '보직 수행시작일', '2020-01-01')
+    # 오늘(지금 명단) → 2025-01-01 버전, 보직 수행기간은 그 날짜 기준
+    v = leader_versions.save_as('', '2025-01-01', by='나', note='연초')
+    assert (v['valid_date'], v['count'], v['note']) == ('2025-01-01', 2, '연초')
+    row = next(r for r in leader_versions.get('2025-01-01')['rows'] if r['성명'] == '가리더')
+    assert row['과제구분'] == '선행' and row['보직 수행기간'] == leaders.tenure_years('2020-01-01', today=date(2025, 1, 1))
+    # 그 기준일 명단에서 한 명 빼고 → 다른 날짜로 저장, 원래 버전은 그대로
+    leader_versions.remove('2025-01-01', [str(a['id'])])
+    v2 = leader_versions.save_as('2025-01-01', '2025-07-01')
+    assert v2['count'] == 1 and leader_versions.get('2025-01-01')['count'] == 1
+    assert leader_versions.get('2025-07-01')['note'] == ''
+    # 있는 날짜에 덮어쓰기 — 메모는 비우면 그대로
+    leader_versions.save('2025-03-01', note='3월', rows=[])
+    v3 = leader_versions.save_as('', '2025-03-01')
+    assert v3['count'] == 2 and v3['note'] == '3월'
+    with pytest.raises(ValueError):  # 지난 기준일 명단으로 오늘(지금 명단)을 덮지 않는다
+        leader_versions.save_as('2025-01-01', date.today().isoformat())
+    with pytest.raises(ValueError):
+        leader_versions.save_as('', '')
+    leader_versions.delete('2025-03-01')
+    assert [x['valid_date'] for x in leader_versions.list_versions()] == ['2025-07-01', '2025-01-01']
+    assert len(leaders.list_status()) == 2  # 사람·지금 명단은 그대로
