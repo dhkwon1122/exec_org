@@ -544,26 +544,40 @@ EXTRA_SHEETS = {'career': '경력·발령 (시트)', 'evals': '평가 이력 (�
 _STATUS_WIDTHS = [10, 14, 16, 16, 18, 9, 7, 12, 8, 11, 7, 11, 9, 10, 9, 24, 13, 10, 9]
 
 
-def export_filename(today: date | None = None) -> str:
-    """'(26-1110) 대외비_SAIT 리더급 현황.xlsx'."""
-    d = today or date.today()
+def export_filename(today: date | str | None = None) -> str:
+    """'(26-1110) 대외비_SAIT 리더급 현황.xlsx' — 날짜는 명단의 기준일 (안 주면 오늘 = 지금 명단)."""
+    d = date.fromisoformat(today[:10]) if isinstance(today, str) and today else (today or date.today())
     return f"({d:%y}-{d:%m%d}) 대외비_SAIT 리더급 현황.xlsx"
 
 
-def export_xlsx(options: list[str] | None = None, include_former: bool = False, records: int = 20) -> bytes:
-    """리더급 현황 전체 명단을 엑셀로 — 화면 순서(조직 편제 순)·화면 칸 그대로, options 로 고른 칸(EXTRA_COLUMNS)과
-    시트(EXTRA_SHEETS)를 더한다."""
+def _is_past_day(day: str | None) -> bool:
+    return bool(day) and day[:10] != date.today().isoformat()
+
+
+def export_rows(day: str | None = None, include_former: bool = False) -> tuple[list[dict], list[str]]:
+    """내보낼 (줄, 칸) — 오늘(또는 비었으면) 지금 명단, 다른 기준일이면 그날 버전(없으면 그 전 버전) 명단·칸."""
+    if not _is_past_day(day):
+        return list_status(include_former=include_former), live_columns()
+    from services import leader_versions  # leader_versions 가 이 모듈을 가져다 쓴다
+    rows, _ = leader_versions.rows_for(day)
+    return ([{**r, 'id': r.get('person_id'), 'former': False} for r in rows], leader_versions.columns_for(day))
+
+
+def export_xlsx(options: list[str] | None = None, include_former: bool = False, records: int = 20,
+                day: str | None = None) -> bytes:
+    """리더급 현황 명단을 엑셀로 — 기준일(day, 안 주면 오늘) 명단의 순서·칸 그대로, options 로 고른 칸(EXTRA_COLUMNS)과
+    시트(EXTRA_SHEETS)를 더한다. 지난 기준일 명단은 그날 명단 그대로 (지난 리더 포함은 오늘 기준에만)."""
     options = [o for o in (options or []) if o in EXTRA_COLUMNS or o in EXTRA_SHEETS]
-    rows = list_status(include_former=include_former)
+    include_former = include_former and not _is_past_day(day)
+    rows, shown = export_rows(day, include_former)
     if not rows:
         raise ValueError('내보낼 리더가 없습니다.')
-    ids = [r['id'] for r in rows]
+    ids = [r['id'] for r in rows if r.get('id')]
     wanted = set(ids)
     people = {p['id']: p for p in store.list_people(include_inactive=True, role='all') if p['id'] in wanted}
     evals = _latest_evals(ids) if 'eval' in options else {}
     lead = _latest_leadership(ids) if 'lead' in options else {}
     extra = [col for k, (_, cols) in EXTRA_COLUMNS.items() if k in options for col in cols]
-    shown = live_columns()  # 화면에서 고른 칸 그대로
     header = [label(c) for c in shown] + [h for h, _ in extra] + (['상태'] if include_former else [])
 
     def extra_value(r, key):
@@ -582,19 +596,19 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     if 'career' in options:
         _sheet(wb, '경력·발령', ['성명', '사원번호', '구분', '날짜', '직급', '조직', '발령', '직책'],
                [[r['성명'], r['사원번호'], c['kind'], c['date'], c['position'], c['org'], c['title'], c['assignment']]
-                for r in rows for c in store.list_career(r['id'])], [10, 11, 9, 11, 10, 30, 24, 14])
+                for r in rows if r.get('id') for c in store.list_career(r['id'])], [10, 11, 9, 11, 10, 30, 24, 14])
     if 'evals' in options:
         _sheet(wb, '평가 이력', ['성명', '사원번호', '연도', '종류', '등급', '메모'],
                [[r['성명'], r['사원번호'], e['year'], e['kind'], e['grade'], e['note']]
-                for r in rows for e in profile.list_evaluations(r['id'])], [10, 11, 7, 14, 8, 40])
+                for r in rows if r.get('id') for e in profile.list_evaluations(r['id'])], [10, 11, 7, 14, 8, 40])
     if 'leadership' in options:
         _sheet(wb, '리더십진단', ['성명', '사원번호', '연도', '평가자', *LEADERSHIP_DIMS, '평균(저해행동 제외)'],
                [[r['성명'], r['사원번호'], x['year'], x['group'], *[x['scores'].get(d) for d in LEADERSHIP_DIMS], x['avg']]
-                for r in rows for x in leadership(r['id'])], [10, 11, 7, 9] + [9] * len(LEADERSHIP_DIMS) + [12])
+                for r in rows if r.get('id') for x in leadership(r['id'])], [10, 11, 7, 9] + [9] * len(LEADERSHIP_DIMS) + [12])
     if 'history' in options:
         hist = []
         for r in rows:
-            for h in store.search_history('', person_id=r['id'], limit=records):
+            for h in (store.search_history('', person_id=r['id'], limit=records) if r.get('id') else []):
                 hist.append([r['성명'], r['사원번호'], h['occurred_at'][:10], h['entry_type'], h['title'] or '',
                              h['summary'] or h['content'][:500], h.get('task_title') or ''])
         _sheet(wb, '최근 기록', ['성명', '사원번호', '날짜', '유형', '제목', '요약·내용', '업무'], hist,
@@ -604,28 +618,34 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     return buf.getvalue()
 
 
-def attachment_key(options: list[str] | None = None, include_former: bool = False) -> str:
+def attachment_key(options: list[str] | None = None, include_former: bool = False, day: str | None = None) -> str:
     """메일 보내기 창(components/mail_ui.py)의 첨부 값 — 보낼 때 services/outbox.py 가 엑셀을 새로 만든다.
-    'leaders:<F 면 지난 리더 포함>:<고른 항목,…>'"""
-    return f"leaders:{'F' if include_former else ''}:{','.join(options or [])}"
+    'leaders:<F 면 지난 리더 포함>:<고른 항목,…>[:<기준일 — 지난 기준일 명단일 때만>]'"""
+    key = f"leaders:{'F' if include_former else ''}:{','.join(options or [])}"
+    return key + (f':{day[:10]}' if _is_past_day(day) else '')
 
 
 def from_attachment_key(rest: str) -> tuple[str, bytes]:
-    """attachment_key 의 'leaders:' 뒤 → (파일 이름, 엑셀)."""
+    """attachment_key 의 'leaders:' 뒤 → (파일 이름, 엑셀). 파일 이름 날짜는 기준일 (기준일이 없으면 보내는 날 = 지금 명단)."""
     flag, _, opts = (rest or '').partition(':')
-    return export_filename(), export_xlsx([o for o in opts.split(',') if o], include_former=flag == 'F')
+    opts, _, day = opts.partition(':')
+    return export_filename(day or None), export_xlsx([o for o in opts.split(',') if o], include_former=flag == 'F',
+                                                     day=day or None)
 
 
-def draft_mail(options: list[str] | None = None, include_former: bool = False) -> dict:
-    """메일 초안 — 본문은 짧은 안내, 리더급 현황 엑셀은 첨부(미리 체크)."""
-    n = len(list_status(include_former=include_former))
+def draft_mail(options: list[str] | None = None, include_former: bool = False, day: str | None = None) -> dict:
+    """메일 초안 — 본문은 짧은 안내, 리더급 현황 엑셀(기준일 명단)은 첨부(미리 체크)."""
+    include_former = include_former and not _is_past_day(day)
+    n = len(export_rows(day, include_former)[0])
     if not n:
         raise ValueError('내보낼 리더가 없습니다.')
-    key = attachment_key(options, include_former)
+    key = attachment_key(options, include_former, day)
     added = [EXTRA_COLUMNS[o][0] if o in EXTRA_COLUMNS else EXTRA_SHEETS[o] for o in options or []
              if o in EXTRA_COLUMNS or o in EXTRA_SHEETS]
-    return {'subject': '[대외비] SAIT 리더급 현황', 'to': '',
-            'text': f'SAIT 리더급 현황({n}명)을 엑셀로 첨부합니다.' + (f"\n\n더한 항목: {', '.join(added)}" if added else '')
+    when = (day or date.today().isoformat())[:10]
+    return {'subject': '[대외비] SAIT 리더급 현황' + (f' ({when} 기준)' if _is_past_day(day) else ''), 'to': '',
+            'text': f'SAIT 리더급 현황({when} 기준, {n}명)을 엑셀로 첨부합니다.'
+                    + (f"\n\n더한 항목: {', '.join(added)}" if added else '')
                     + '\n\n대외비 자료이니 외부로 전달하지 말아 주세요.',
-            'table_html': '', 'attachments': [{'value': key, 'label': export_filename()}],
+            'table_html': '', 'attachments': [{'value': key, 'label': export_filename(day or None)}],
             'attach_value': [key], 'related_kind': 'leaders', 'related_id': ''}

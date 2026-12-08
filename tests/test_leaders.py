@@ -770,3 +770,32 @@ def test_save_view_as_other_valid_date_and_delete():
     leader_versions.delete('2025-03-01')
     assert [x['valid_date'] for x in leader_versions.list_versions()] == ['2025-07-01', '2025-01-01']
     assert len(leaders.list_status()) == 2  # 사람·지금 명단은 그대로
+
+
+def test_export_file_name_and_list_follow_valid_date(env):
+    """내려받기·메일 첨부 — 파일 이름 날짜는 내려받는 날이 아니라 기준일, 내용도 그 기준일 명단."""
+    from datetime import date
+
+    from services import leader_versions
+    a = store.create_person('가리더', role='leader', source_id='L1')
+    store.create_person('나리더', role='leader', source_id='L2')
+    leader_versions.save_as('', '2025-01-01')
+    leader_versions.remove('2025-01-01', [str(a['id'])])  # 그날 명단은 나리더만
+    assert leaders.export_filename('2025-01-01') == '(25-0101) 대외비_SAIT 리더급 현황.xlsx'
+    assert leader_versions.export_filename(leader_versions.get('2025-01-01')) == '(25-0101) 대외비_SAIT 리더급 현황.xlsx'
+    today = date.today()
+    assert leaders.export_filename(None) == leaders.export_filename(today)
+    ws = load_workbook(io.BytesIO(leaders.export_xlsx(['eval', 'career'], day='2025-01-01')))['리더급 현황']
+    names = [c.value for c in ws['A'][1:]] + [c.value for row in ws.iter_rows(min_row=2) for c in row]
+    assert '나리더' in names and '가리더' not in names
+    ws = load_workbook(io.BytesIO(leaders.export_xlsx([], day=today.isoformat())))['리더급 현황']
+    assert ws.max_row == 3  # 오늘 = 지금 명단 2명
+    # 메일 — 첨부 이름·보낼 때 만드는 파일 모두 기준일
+    d = leaders.draft_mail(['eval'], day='2025-01-01')
+    assert d['attach_value'] == ['leaders::eval:2025-01-01'] and '2025-01-01 기준' in d['subject']
+    assert d['attachments'][0]['label'] == '(25-0101) 대외비_SAIT 리더급 현황.xlsx' and '1명' in d['text']
+    from services import outbox
+    [(name, data)] = outbox._load_attachments(d['attach_value'])
+    assert name == '(25-0101) 대외비_SAIT 리더급 현황.xlsx' and data[:2] == b'PK'
+    assert leaders.draft_mail([])['attach_value'] == ['leaders::']  # 오늘이면 예전 모양 그대로
+    assert outbox._load_attachments(['leaders::'])[0][0] == leaders.export_filename(today)

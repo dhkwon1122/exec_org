@@ -218,7 +218,7 @@ def layout(**_):
                        color='secondary', outline=True, className='me-1',
                        title='이 기준일 표에 보일 칸을 고르고, 필요한 칸을 더합니다 (기준일마다 따로)'),
             dbc.Button([html.I(className='bi bi-file-earmark-excel me-1'), '엑셀 내보내기'], id='lx-open', size='sm',
-                       color='primary', title='오늘 기준 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서'),
+                       color='primary', title='기준일 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서 (파일 이름 날짜는 기준일)'),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
         html.Div([
             dcc.Dropdown(id='ld-add-person', multi=True, placeholder='명단에 넣을 사람 — 이름·사번·Knox ID 로 찾기 (이 앱의 사람 + People in SAIT 임직원 전체)',
@@ -810,30 +810,37 @@ def picked(ids):
 
 @callback(Output('lx-modal', 'is_open'), Output('lx-head', 'children'), Output('lx-file', 'children'),
           Input('lx-open', 'n_clicks'), Input('lx-close', 'n_clicks'), Input('lx-mail', 'n_clicks'),
-          State('ld-former', 'value'), prevent_initial_call=True)
-def export_window(n_open, _c, _m, former):
+          State('ld-former', 'value'), State('ld-date', 'value'), prevent_initial_call=True)
+def export_window(n_open, _c, _m, former, day):
     if ctx.triggered_id != 'lx-open' or not n_open:
         return False, no_update, no_update  # 닫기·메일(메일 창이 열림)
-    n = len(leaders.list_status(include_former=bool(former)))
-    head = f'전체 명단 {n}명 — 화면 순서(조직 편제 순)' + (' · 지난 리더 포함' if former else '')
-    return True, head, ['파일 이름: ', html.Code(leaders.export_filename())]
+    live = _is_today(day)
+    try:
+        n = len(leaders.export_rows(day, bool(former) and live)[0])
+    except ValueError as e:
+        return True, str(e), ''
+    when = '오늘 기준' if live else f'{day} 기준'
+    head = f'{when} 전체 명단 {n}명 — 화면 순서' + (' · 지난 리더 포함' if former and live else '')
+    return True, head, ['파일 이름: ', html.Code(leaders.export_filename(day or None))]
 
 
 @callback(Output('ld-download', 'data'), Input('lx-download', 'n_clicks'),
-          State('lx-cols', 'value'), State('lx-sheets', 'value'), State('ld-former', 'value'), prevent_initial_call=True)
-def download(n, cols, sheets, former):
+          State('lx-cols', 'value'), State('lx-sheets', 'value'), State('ld-former', 'value'), State('ld-date', 'value'),
+          prevent_initial_call=True)
+def download(n, cols, sheets, former, day):
     if not n:
         return no_update
-    return dcc.send_bytes(leaders.export_xlsx((cols or []) + (sheets or []), include_former=bool(former)),
-                          leaders.export_filename())
+    return dcc.send_bytes(leaders.export_xlsx((cols or []) + (sheets or []), include_former=bool(former), day=day),
+                          leaders.export_filename(day or None))
 
 
 @callback(Output('mail-draft', 'data', allow_duplicate=True), Input('lx-mail', 'n_clicks'),
-          State('lx-cols', 'value'), State('lx-sheets', 'value'), State('ld-former', 'value'), prevent_initial_call=True)
-def mail(n, cols, sheets, former):
+          State('lx-cols', 'value'), State('lx-sheets', 'value'), State('ld-former', 'value'), State('ld-date', 'value'),
+          prevent_initial_call=True)
+def mail(n, cols, sheets, former, day):
     if not n:
         return no_update
-    return leaders.draft_mail((cols or []) + (sheets or []), include_former=bool(former))
+    return leaders.draft_mail((cols or []) + (sheets or []), include_former=bool(former), day=day)
 
 
 _PLAN_OUT = [Output('lp-head', 'children')] + [
