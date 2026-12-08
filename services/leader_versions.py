@@ -10,8 +10,6 @@ import json
 from datetime import date, datetime
 
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
-from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 
 from services import db, leaders
@@ -460,14 +458,10 @@ def export_xlsx(version: dict) -> bytes:
     ws.title = f"리더급 현황 {version['valid_date']}"[:31]
     cols = version.get('columns') or leaders.STATUS_COLUMNS  # 그 기준일에 보이던 칸
     ws.append([leaders.label(c) for c in cols])
-    for cell in ws[1]:
-        cell.font = Font(bold=True)
-        cell.fill = PatternFill('solid', fgColor='E8EEF7')
     for r in version['rows']:
         ws.append([r.get(c, '') for c in cols])
-    for i, c in enumerate(cols, 1):
-        ws.column_dimensions[get_column_letter(i)].width = max(8, min(30, len(c) * 2 + 2))
-    ws.freeze_panes = 'A2'
+    leaders.style_sheet(ws, caps=[40 if c in ('과제명', '과제/파트명') else 30 for c in cols])
+    ws.freeze_panes = 'B2'
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
