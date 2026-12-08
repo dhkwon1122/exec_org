@@ -96,3 +96,16 @@ def test_seed_without_sait_keeps_current_list(monkeypatch):
     r = lt.roster_row(a['id'])
     assert r['직책구분'] == 'R.Master' and r['과제구분'] == '기반'
     assert lt.roster_row(a['id'], '2000-01-01')['성명'] == '한직접'  # 시작일을 모르면 비워 — 어느 기준일에도
+
+
+def test_seed_keeps_hand_typed_title_kinds():
+    """직책구분을 손으로 적어 둔 사람 — 적은 이름 그대로 직책 기간이 되고, '보직장'만 적은 사람도 명단에 남는다."""
+    cases = {'가마스터': 'Master', '나수석': '수석', '다보직': '보직장'}
+    ids = {}
+    for n, kind in cases.items():
+        ids[n] = leaders.add_leader(n, '', 'AI팀')['id']
+        leaders.save_person_status(ids[n], '직책구분', kind)
+    lt.ensure()
+    got = {n: (lt.roster_row(pid) or {}).get('직책구분') for n, pid in ids.items()}
+    assert got == {'가마스터': 'Master', '나수석': '수석', '다보직': '보직장'}
+    assert lt.roster_row(ids['다보직'])['보직장'] == 'O'

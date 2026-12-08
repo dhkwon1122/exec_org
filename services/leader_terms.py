@@ -447,7 +447,7 @@ def seed_from_current(merge: bool = False, only: set | None = None, default_star
         now = covering(pid, today)
         post = next((t for t in now if t['kind'] == POST), None)
         title_kind = r['직책구분'] if r['직책구분'] not in ('보직장', '') else ''
-        if r['보직장'] == 'O' and post is None:
+        if (r['보직장'] == 'O' or r['직책구분'] == '보직장') and post is None:  # 직책구분에 '보직장'만 적은 사람도
             lv = {i: r.get(c, '') for i, c in enumerate(ORG_COLS, start=1) if r.get(c)}
             layer = 3 if r.get('PM/파트장') == 'O' else 2 if r.get('그룹장/PL') == 'O' else \
                 1 if r.get('플랫폼장/팀장') == 'O' else (max(lv) if lv else 0)
@@ -459,5 +459,8 @@ def seed_from_current(merge: bool = False, only: set | None = None, default_star
         if title_kind and not any(t['kind'] == TITLE and t['title'] == title_kind for t in now) \
                 and (title_kind != '일반' or post is None):
             add_term(pid, TITLE, title_kind, seen, '', values=vals if post is None else {})
+            n += 1
+        if not terms_of(pid):  # 무엇으로도 기간이 안 생긴 사람 — 명단에서 사라지지 않게 '일반'으로
+            add_term(pid, TITLE, '일반', seen, '', values=vals)
             n += 1
     return n
