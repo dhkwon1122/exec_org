@@ -330,6 +330,38 @@ def fetch_leaders(engine=None) -> list[dict]:
     return sorted(out, key=lambda x: (x['org_path'], x['name']))
 
 
+def search_people(query: str, limit: int = 20) -> list[dict]:
+    """People in SAIT 임직원 전체에서 이름·사번·Knox ID 로 찾기 (리더급 현황 '명단에 넣기'). 지금 행 먼저.
+    → [{'sid', 'name', 'position', 'department', 'status', 'current'}] — People in SAIT 를 못 읽으면 []."""
+    q = (query or '').strip()
+    if len(q) < 1 or not is_available():
+        return []
+    try:
+        with _people_db() as engine:
+            t = _table(engine, 'researchers')
+            if t is None:
+                return []
+            like = f'%{q}%'
+            conds = [t.c.name.like(like), t.c.researcher_id.like(like)]
+            if 'knox_id' in t.c:
+                conds.append(t.c.knox_id.like(like))
+            from sqlalchemy import or_
+            rows = _rows(engine, select(*_cols(t, *_RCOLS)).where(or_(*conds)).limit(limit * 10))
+    except SyncError:
+        return []
+    best: dict[str, dict] = {}
+    for r in rows:
+        sid = _s(r.get('researcher_id'))
+        rank = (_s(r.get('is_current')) != 'N', _ym(r))
+        if sid and (sid not in best or rank >= best[sid]['_rank']):
+            best[sid] = {**r, '_rank': rank}
+    out = [{'sid': sid, 'name': _s(r.get('name')), 'position': _s(r.get('position')),
+            'department': _s(r.get('department')), 'status': _s(r.get('employment_status')),
+            'current': r['_rank'][0]} for sid, r in best.items()]
+    out.sort(key=lambda x: (not x['current'], not x['name'].startswith(q), x['name'], x['sid']))
+    return out[:limit]
+
+
 def refresh_status(sids) -> int:
     """이 사번들의 리더급 현황 칸만 People in SAIT 에서 바로 다시 읽어 넣는다 (직접 추가·엑셀 업로드 뒤 —
     다음 불러오기를 기다리지 않게). People in SAIT 를 못 읽으면 0 (화면은 다음 불러오기 때 채워짐)."""

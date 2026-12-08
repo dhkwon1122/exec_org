@@ -206,7 +206,7 @@ def layout(**_):
                        color='primary', title='오늘 기준 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서'),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
         html.Div([
-            dcc.Dropdown(id='ld-add-person', multi=True, placeholder='명단에 넣을 사람 (빠진 리더·지난 리더·임원)',
+            dcc.Dropdown(id='ld-add-person', multi=True, placeholder='명단에 넣을 사람 — 이름·사번·Knox ID 로 찾기 (이 앱의 사람 + People in SAIT 임직원 전체)',
                          style={'minWidth': '360px'}, className='me-2'),
             dbc.Button([html.I(className='bi bi-person-plus me-1'), '명단에 넣기'], id='ld-add-go', size='sm',
                        color='secondary', outline=True),
@@ -381,12 +381,15 @@ def keep_version(_s, _d, _a, day, note, add_ids, r):
         if trig == 'ld-add-go':
             if not add_ids:
                 return '명단에 넣을 사람을 고르세요.', True, 'warning', nu
+            ids, notes = _resolve_picks(add_ids, today=_is_today(day))
             if _is_today(day):
-                names = leaders.restore_to_roster(add_ids)
+                names = leaders.restore_to_roster(ids)
                 leader_versions.save_if_changed(by=by, note='화면에서 고침')
-                return f"명단으로 되돌렸습니다: {', '.join(names)}", True, 'success', (r or 0) + 1
-            v = leader_versions.add(day, add_ids, by=by)
-            return f"{day} 기준 명단에 넣었습니다 ({v['count']}명).", True, 'success', (r or 0) + 1
+                done = notes + ([f"명단으로 되돌림: {', '.join(names)}"] if names else [])
+                return ' · '.join(done) or '이미 명단에 있습니다.', True, 'success', (r or 0) + 1
+            v = leader_versions.add(day, ids, by=by)
+            return f"{day} 기준 명단에 넣었습니다 ({v['count']}명)" + (f" — {' · '.join(notes)}" if notes else '') + '.', \
+                True, 'success', (r or 0) + 1
         if trig == 'ld-ver-delete':
             leader_versions.delete(day)
             return f'{day} 기준 버전을 지웠습니다 (사람·기록은 그대로).', True, 'secondary', (r or 0) + 1
@@ -910,3 +913,50 @@ def rename(n, col, new, opts, picked, r):
             for o in opts or []]
     picked = [key if v == col else v for v in picked or []]
     return f"'{col}' 칸 이름을 '{key}'(으)로 바꿨습니다 (값도 옮김).", True, (r or 0) + 1, '', 'success', opts, picked
+
+
+# ── 명단에 넣기 — 이 앱의 사람과 People in SAIT 임직원 전체에서 찾기 ─────────────────────
+
+def _resolve_picks(values, today: bool) -> tuple[list[int], list[str]]:
+    """고른 값 → (사람 id, 안내). 's:<사번>' 은 People in SAIT 에서 고른 사람 — 없으면 리더로 새로 넣는다
+    (오늘이 아닌 기준일에만 넣을 때는 오늘 명단에는 넣지 않음)."""
+    ids, notes = [], []
+    for v in values or []:
+        if isinstance(v, str) and v.startswith('s:'):
+            sid = v[2:]
+            found = next((x for x in leader_sync.search_people(sid, limit=50) if x['sid'] == sid), None)
+            name = (found or {}).get('name') or sid
+            pid, what = leaders.person_for_sait(sid, name, (found or {}).get('position', ''),
+                                                (found or {}).get('department', ''), on_roster=today)
+            ids.append(pid)
+            if what == '새로 넣음':
+                notes.append(f'{name} — People in SAIT 에서 새로 넣음')
+        else:
+            ids.append(int(v))
+    return ids, notes
+
+
+@callback(Output('ld-add-person', 'options', allow_duplicate=True), Input('ld-add-person', 'search_value'),
+          State('ld-add-person', 'options'), State('ld-add-person', 'value'), prevent_initial_call=True)
+def search_people(q, opts, picked):
+    """글자를 치면 이 앱의 사람(리더·지난 리더·임원)과 People in SAIT 임직원 전체에서 찾는다 (이름·사번·Knox ID).
+    이미 고른 사람은 목록에 남긴다."""
+    q = (q or '').strip()
+    if not q:
+        return no_update
+    keep = [o for o in opts or [] if o['value'] in (picked or [])]
+    local = [c for c in leaders.people_choices() if q.lower() in c['label'].lower()]
+    have_sids = {c['label'].rsplit(' · ', 1)[-1] for c in leaders.people_choices()}
+    out = keep + [{'label': c['label'], 'value': c['id']} for c in local]
+    for x in leader_sync.search_people(q):
+        if x['sid'] in have_sids:
+            continue
+        tail = '' if x['current'] else ' (지난 기록)'
+        out.append({'label': f"{x['name']} {x['position']} · {x['department']} · SAIT 임직원 · {x['sid']}{tail}"
+                            .replace('  ', ' '), 'value': f"s:{x['sid']}"})
+    seen, uniq = set(), []
+    for o in out:
+        if o['value'] not in seen:
+            seen.add(o['value'])
+            uniq.append(o)
+    return uniq[:60]
