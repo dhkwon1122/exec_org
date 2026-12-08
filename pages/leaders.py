@@ -7,7 +7,7 @@ from datetime import date
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import ALL, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
+from dash import ALL, MATCH, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import change_review, ui
 from services import auth, leader_sync, leader_versions, leaders
@@ -22,7 +22,7 @@ _PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에
 
 
 def layout(**_):
-    return html.Div([
+    return html.Div(className='page-wide', children=[
         ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·R.Master·임원 — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
@@ -218,9 +218,11 @@ def layout(**_):
                      for c in leaders.STATUS_COLUMNS]
             + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}],
             fixed_rows={'headers': True},
-            style_table={'overflowX': 'auto', 'maxHeight': '70vh', 'overflowY': 'auto'},
+            # 창 크기만큼 — 가로는 남는 폭을 다 쓰고, 세로는 창 높이에서 위쪽 머리만 뺀 만큼 (표 안에서 스크롤)
+            style_table={'overflowX': 'auto', 'overflowY': 'auto', 'width': '100%', 'minHeight': '320px',
+                         'maxHeight': 'calc(100vh - 140px)'},
             style_cell={'textAlign': 'left', 'fontSize': '0.8rem', 'fontFamily': 'inherit', 'whiteSpace': 'normal',
-                        'height': 'auto', 'padding': '4px 6px', 'minWidth': '64px', 'maxWidth': '220px'},
+                        'height': 'auto', 'padding': '4px 6px', 'minWidth': '64px', 'maxWidth': '360px'},
             style_cell_conditional=[{'if': {'column_id': c}, 'textAlign': 'center'}
                                     for c in ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', 'CL')],
             style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)', 'whiteSpace': 'normal'},
@@ -484,6 +486,7 @@ def save_edit(_ts, rows, prev, day, columns, n):
 # ── 줄 고치기 창 (✎) — 칸마다 입력 칸으로: 날짜는 날짜 고르기, O 칸·직책구분은 고르기 ─────────
 
 _MARKS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
+_NO_OPTIONS = ('사원번호', '성명', 'Knox ID', '보직 수행시작일', '부서원 수')
 
 
 def _field(c: str, v: str, live: bool, sait: dict, i: int = 0, seen: list[str] | None = None):
@@ -491,17 +494,34 @@ def _field(c: str, v: str, live: bool, sait: dict, i: int = 0, seen: list[str] |
     (목록에 없는 값도 그대로 적을 수 있게)."""
     fid = {'type': 'le-f', 'col': c}
     preset = ['O'] if c in _MARKS else list(leaders.KIND_ORDER) if c == '직책구분' else []
-    opts = list(dict.fromkeys(preset + [x for x in seen or [] if x]))[:40]
+    opts = list(dict.fromkeys(preset + [x for x in seen or [] if x]))[:80]
     dl = f'le-dl-{i}'
     hint = ("SAIT 값: " + (sait.get(c) or '(없음)')) if live and c in sait else \
         'YYYY-MM-DD (2023.3.1 · 20230301 도 됨)' if c == '보직 수행시작일' else ('고르거나 직접 적기' if opts else '')
     ctl = dbc.Input(id=fid, size='sm', value=v or '', autoComplete='off', placeholder=hint,
                     **({'list': dl} if opts else {}))
+    if opts:  # 입력 칸 옆 ▾ — 다른 리더의 이 칸에 쓰인 값을 늘 보이는 목록으로 (datalist 는 적힌 값으로 걸러져 잘 안 보임)
+        ctl = dbc.InputGroup([ctl, dbc.DropdownMenu(
+            [dbc.DropdownMenuItem(x, id={'type': 'le-o', 'col': c, 'v': k}) for k, x in enumerate(opts)],
+            label='', size='sm', color='secondary', align_end=True, direction='down',
+            toggle_class_name='border', toggle_style={'background': 'var(--bs-body-bg)', 'color': 'inherit'},
+            class_name='le-opts')], size='sm')
     note = (html.Div(f"SAIT 값: {sait.get(c) or '(없음)'} — 비우면 SAIT 값으로", className='text-muted',
                      style={'fontSize': '0.72rem'}) if live and c in sait else None)
     return dbc.Col([dbc.Label(leaders.label(c), className='small mb-0'), ctl,
                     html.Datalist([html.Option(value=x) for x in opts], id=dl) if opts else None, note],
                    md=4, className='mb-2')
+
+
+@callback(Output({'type': 'le-f', 'col': MATCH}, 'value'), Input({'type': 'le-o', 'col': MATCH, 'v': ALL}, 'n_clicks'),
+          State({'type': 'le-o', 'col': MATCH, 'v': ALL}, 'children'), prevent_initial_call=True)
+def pick_option(clicks, labels):
+    """▾ 목록에서 고른 값을 입력 칸에 — 고른 뒤에도 그대로 고쳐 적을 수 있다."""
+    t = ctx.triggered_id
+    if not t or not any(clicks or []):
+        return no_update
+    k = t['v']
+    return labels[k] if k < len(labels or []) and (clicks[k] or 0) > 0 else no_update
 
 
 @callback(Output('le-modal', 'is_open'), Output('le-head', 'children'), Output('le-hint', 'children'),
@@ -524,7 +544,8 @@ def open_row_editor(cell, view, rows, columns, day):
     locked = leaders.COMPUTED if live else leader_versions.SKIP_COMPARE
     cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META and c['id'] not in locked]
     sait = leaders.sait_values(int(row['id'])) if live and str(row['id']).isdigit() else {}
-    seen = {c: sorted({str(r.get(c) or '').strip() for r in rows or []} - {''}) for c in cols}  # 이 칸에 쓰인 값
+    # 이 칸에 다른 리더들이 쓴 값 — 보기로 (사람마다 다른 사번·이름·Knox ID·날짜는 빼고)
+    seen = {c: sorted({str(r.get(c) or '').strip() for r in rows or []} - {''}) for c in cols if c not in _NO_OPTIONS}
     body = dbc.Row([_field(c, str(row.get(c) or ''), live, sait, i, seen.get(c)) for i, c in enumerate(cols)],
                    className='g-2')
     when = '오늘 기준' if live else f'{day} 기준'

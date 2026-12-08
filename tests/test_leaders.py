@@ -708,3 +708,33 @@ def test_search_all_sait_people_and_add_to_roster(env):
     # 지난 리더를 오늘 명단에 다시 넣으면 되돌린다
     assert leaders.person_for_sait('L004', '한직접')[1] == '명단으로 되돌림'
     assert '한직접' in [r['성명'] for r in leaders.list_status()]
+
+
+def test_row_editor_shows_other_leaders_values_as_options():
+    """✎ 줄 고치기 — 다른 리더의 같은 칸 값이 ▾ 보기로 뜨고, 고르면 입력 칸에 들어가며 직접 적을 수도 있다."""
+    from unittest.mock import patch
+
+    import app  # noqa: F401 — 페이지 등록
+    from pages import leaders as page
+
+    def _find(node, pred, out):
+        if pred(node):
+            out.append(node)
+        kids = getattr(node, 'children', None)
+        for k in (kids if isinstance(kids, list) else [kids] if kids is not None else []):
+            if hasattr(k, 'to_plotly_json'):
+                _find(k, pred, out)
+        return out
+
+    col = page._field('과제구분', '선행', False, {}, 0, ['선행', '양산', '기반'])
+    items = _find(col, lambda n: type(n).__name__ == 'DropdownMenuItem', [])
+    assert [i.children for i in items] == ['선행', '양산', '기반']
+    assert _find(col, lambda n: getattr(n, 'id', None) == {'type': 'le-f', 'col': '과제구분'}, [])[0].value == '선행'
+    assert not _find(page._field('메모', '', False, {}, 1, []), lambda n: type(n).__name__ == 'DropdownMenu', [])
+
+    def ctx_with(t):
+        return patch.object(page, 'ctx', type('C', (), {'triggered_id': t})())
+    with ctx_with({'type': 'le-o', 'col': '과제구분', 'v': 2}):
+        assert page.pick_option([None, None, 1], ['선행', '양산', '기반']) == '기반'
+    with ctx_with({'type': 'le-o', 'col': '과제구분', 'v': 0}):  # 칸이 새로 그려질 때(눌린 적 없음)는 그대로
+        assert page.pick_option([None, None, None], ['선행', '양산', '기반']) is page.no_update
