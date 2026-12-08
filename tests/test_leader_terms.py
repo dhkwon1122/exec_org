@@ -109,3 +109,25 @@ def test_seed_keeps_hand_typed_title_kinds():
     got = {n: (lt.roster_row(pid) or {}).get('직책구분') for n, pid in ids.items()}
     assert got == {'가마스터': 'Master', '나수석': '수석', '다보직': '보직장'}
     assert lt.roster_row(ids['다보직'])['보직장'] == 'O'
+
+
+def test_post_holder_change_and_exec_leaving(env):
+    """조직은 그대로 보직장만 바뀜 → 앞 사람은 바뀐 스냅샷 전날까지, 새 사람은 그날부터.
+    임원/Master — 임원 직급인 달이 끊기면(전출·퇴임) 그 마지막 달 말일까지."""
+    from tests.test_leaders import COLS, PEOPLE, _text_table
+    new_holder = ('AI팀', 'R&D', 'AI센터', 'AI팀', '', '1010', 'D-AI', 'D-C', '2', 'L004', '한직접', '팀장', '',
+                  '2026', '12', '31')
+    _team(env, TEAM + [new_holder])
+    gone = [('E002', '이전무', '전략기획실', 'D01', '상무', '', '', '재직', '2026', str(m), 'Y', '1966', '1990-03-01', '')
+            for m in (6, 7, 8)]
+    _text_table(env, 'researchers', COLS, PEOPLE + gone)
+    han = store.create_person('한직접', role='leader', source_id='L004')
+    leader_sync.sync_leaders()
+    park = next(r for r in lt.roster('2026-12-30') if r['성명'] == '박팀장')
+    assert park['그룹'] == 'AI팀' and park['보직장'] == 'O'
+    assert '박팀장' not in _names('2026-12-31')
+    h = lt.roster_row(han['id'], '2026-12-31')
+    assert (h['그룹'], h['보직장'], h['보직 수행시작일']) == ('AI팀', 'O', '2026-12-31')
+    lee = [r for r in lt.roster('2026-08-31') if r['성명'] == '이전무']
+    assert lee and lee[0]['직책구분'] == '임원/Master'
+    assert '이전무' not in _names('2026-09-01')
