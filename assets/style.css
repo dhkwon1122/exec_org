@@ -102,6 +102,9 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .app-main { flex: 1; min-width: 0; padding: 28px 36px 64px; }
 .app-main > .container-fluid { max-width: 1440px; margin: 0; padding: 0; }
+/* 넓은 표 화면(리더급 현황) — 창 폭을 다 쓴다 */
+.app-main > .container-fluid:has(.page-wide) { max-width: none; }
+.le-opts .dropdown-menu { max-height: 260px; overflow-y: auto; font-size: .8rem; }
 
 .page-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 18px; }
 .page-head h3 { margin: 0; font-size: 1.6rem; font-weight: 750; }
