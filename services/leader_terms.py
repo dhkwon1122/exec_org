@@ -12,6 +12,7 @@ People in SAIT 이력으로 만든 기간(source='sait')은 불러올 때마다 
 직접 넣은 기간(source='manual')은 그대로 둔다 (services/leader_sync.py sync_terms).
 """
 import json
+import re
 import threading
 from datetime import date, timedelta
 
@@ -22,7 +23,18 @@ from services.db import LeaderTerm, Person
 
 POST, TITLE = '보직', '직책'
 KINDS = (POST, TITLE)
-TITLE_ORDER = ['임원/Master', 'R.Master']  # 직책구분 (앞이 우선) — 그 밖의 직책은 그 뒤
+TITLE_ORDER = ['임원/Master', 'R.Master']  # 직책구분 (앞이 우선)
+GENERAL = '일반'  # 직책 없이 명단에 남는 사람 — 직책은 임원/Master·R.Master 둘뿐, 그 밖의 이름은 모두 '일반'
+TITLES = TITLE_ORDER + [GENERAL]
+_TITLE_ALIASES = {'임원master': '임원/Master', '임원': '임원/Master', 'rmaster': 'R.Master'}
+
+
+def norm_title(v: str) -> str:
+    """직책 이름 → 임원/Master · R.Master · 일반 (띄어쓰기·점·빗금·대소문자 무시, 그 밖은 '일반'). 빈 값은 그대로."""
+    v = str(v or '').strip()
+    if not v:
+        return ''
+    return _TITLE_ALIASES.get(re.sub(r'[\s./]', '', v).lower(), GENERAL)
 HEAD_COLS = {1: '플랫폼장/팀장', 2: '그룹장/PL', 3: 'PM/파트장'}
 ORG_COLS = ('Platform', '그룹', '과제/파트명')  # 보직의 조직 경로 1·2·3단계
 PERSON_COLS = ('사원번호', '성명', 'CL', 'Knox ID', '부서명', '부서원 수')  # 사람마다 하나
@@ -109,6 +121,12 @@ def ensure() -> None:
 
 
 def _ensure() -> None:
+    with db.SessionLocal() as s:  # 예전에 적은 직책 이름(Master·수석 등)은 임원/Master · R.Master · 일반으로
+        odd = list(s.scalars(select(LeaderTerm).where(LeaderTerm.kind == TITLE, LeaderTerm.title.not_in(TITLES))))
+        for t in odd:
+            t.title = norm_title(t.title) or GENERAL
+        if odd:
+            s.commit()
     if not has_terms():
         seed_from_current()
         return
@@ -132,6 +150,8 @@ def _apply(t: LeaderTerm, fields: dict) -> None:
     for k in ('title', 'dep_id', 'org', 'note'):
         if k in fields:
             setattr(t, k, str(fields[k] or '').strip())
+    if t.kind == TITLE and t.title:
+        t.title = norm_title(t.title)
     if 'org_levels' in fields:
         lv = {str(k): str(v or '').strip() for k, v in (fields['org_levels'] or {}).items() if str(v or '').strip()}
         t.org_levels = json.dumps(lv, ensure_ascii=False) if lv else ''
@@ -202,7 +222,8 @@ def covering(person_id: int, day: str | None = None) -> list[dict]:
     d = _day(day)
     ts = [t for t in terms_of(person_id) if covers(t, d)]
     posts = sorted((t for t in ts if t['kind'] == POST), key=lambda t: (t['layer'] or 9, t['org']))
-    titles = sorted((t for t in ts if t['kind'] == TITLE), key=lambda t: _title_rank(t['title']))
+    titles = sorted((t for t in ts if t['kind'] == TITLE and not (posts and t['title'] == GENERAL)),
+                    key=lambda t: _title_rank(t['title']))  # 보직이 있으면 '일반' 직책은 보지 않는다
     return posts + titles
 
 
@@ -273,7 +294,8 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
     if not ts:
         return None
     posts = sorted((t for t in ts if t['kind'] == POST), key=lambda t: (t['layer'] or 9, t['org']))
-    titles = sorted((t for t in ts if t['kind'] == TITLE), key=lambda t: _title_rank(t['title']))
+    titles = sorted((t for t in ts if t['kind'] == TITLE and not (posts and t['title'] == GENERAL)),
+                    key=lambda t: _title_rank(t['title']))  # 보직이 있으면 '일반' 직책은 보지 않는다
     row, edited = leaders._status_of(p)  # 사람 칸 + 사람에게 붙은 값(기간에 값이 없을 때)
     when = date.fromisoformat(day)
     for c in HEAD_COLS.values():
@@ -302,7 +324,8 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
     else:
         row['직책구분'] = '보직장'
         row['직책 수행시작일'] = row['직책 수행기간'] = ''
-    for t in list(reversed(titles)) + list(reversed(posts)):  # 맨 앞 보직의 값이 마지막에 — 가장 앞선다
+    general = [t for t in ts if t['kind'] == TITLE and t not in titles]  # 가린 '일반' 직책의 값도 (가장 뒤로)
+    for t in general + list(reversed(titles)) + list(reversed(posts)):  # 맨 앞 보직의 값이 마지막에 — 가장 앞선다
         sait = t['values'].get('_sait') or {}
         for c, v in list(sait.items()) + list(t['values'].items()):  # 불러온 값(_sait) 위에 고친 값
             if c in TERM_COMPUTED or c in TERM_DATE_COLS or c in PERSON_COLS or c.startswith('_'):
@@ -390,13 +413,15 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
             raise ValueError('그날 맡은 직책이 없습니다 — ✎ 에서 직책 기간을 넣으세요.')
         update_term(titles[0]['id'], start=value)
         return
-    if column == '직책구분':
-        if value in ('', '보직장', '일반'):
-            if titles:
-                raise ValueError('직책을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.')
+    if column == '직책구분':  # 직책은 임원/Master · R.Master 둘뿐 (그 밖의 이름은 '일반')
+        value = '' if value == '보직장' else norm_title(value)
+        real = [t for t in titles if t['title'] != GENERAL]
+        if value in ('', GENERAL):
+            if real:
+                raise ValueError('직책(임원/Master·R.Master)을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.')
             return
-        if titles:
-            update_term(titles[0]['id'], title=value)
+        if real:
+            update_term(real[0]['id'], title=value)
         else:
             add_term(person_id, TITLE, value, d)
         return

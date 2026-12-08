@@ -46,7 +46,8 @@ def layout(**_):
                 ], className='d-flex align-items-center flex-wrap mb-1'),
                 html.Div('칸을 고치면 바로 저장됩니다. 종료일을 비우면 지금도 맡고 있는 것. 기준일 명단은 그날 걸친 기간으로 '
                          '정해지고, 보직이면 조직(Platform·그룹·과제/파트)과 보직 수행시작일, 직책이면 직책구분과 '
-                         '직책 수행시작일이 여기서 나옵니다. 불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
+                         '직책 수행시작일이 여기서 나옵니다. 직책은 임원/Master · R.Master 둘뿐 (다른 이름은 \'일반\'으로). '
+                         '불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
                          className='small text-muted mb-1'),
                 dash_table.DataTable(
                     id='le-terms-table', data=[], editable=True, row_deletable=True, page_action='none',

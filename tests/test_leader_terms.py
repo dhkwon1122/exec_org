@@ -39,13 +39,13 @@ def test_roster_by_post_and_title_periods():
     assert lt.roster_row(a['id'], '2024-06-01')['과제명'] == '' and lt.roster_row(a['id'], '2024-06-01')['Knox ID'] == 'ga.tj'
     lt.set_cell('2025-08-01', a['id'], '보직 수행시작일', '2025.7.15')
     assert lt.roster_row(a['id'], '2025-08-01')['보직 수행시작일'] == '2025-07-15'
-    lt.set_cell('2025-08-01', b['id'], '직책구분', 'Master')
-    assert lt.roster_row(b['id'], '2025-08-01')['직책구분'] == 'Master'
+    lt.set_cell('2025-08-01', b['id'], '직책구분', '임원 Master')
+    assert lt.roster_row(b['id'], '2025-08-01')['직책구분'] == '임원/Master'
     with pytest.raises(ValueError, match='기간'):
         lt.set_cell('2025-08-01', a['id'], '보직장', '')
     # 명단에서 빼기 — 그날부터 (전날로 끝), 다시 넣기 — 지난 기간을 이어서
     assert lt.leave([a['id']], '2026-01-01') == ['가팀장']
-    assert _names('2025-12-31') == ['가팀장', '나마스터'] and _names('2026-01-01') == ['나마스터']
+    assert _names('2025-12-31') == ['나마스터', '가팀장'] and _names('2026-01-01') == ['나마스터']  # 임원/Master 가 맨 위
     assert '가팀장' in _names('2026-01-01', include_former=True)
     assert lt.join([a['id']], '2026-03-01') == ['가팀장']
     again = lt.roster_row(a['id'], '2026-03-01')
@@ -99,7 +99,7 @@ def test_seed_without_sait_keeps_current_list(monkeypatch):
 
 
 def test_seed_keeps_hand_typed_title_kinds():
-    """직책구분을 손으로 적어 둔 사람 — 적은 이름 그대로 직책 기간이 되고, '보직장'만 적은 사람도 명단에 남는다."""
+    """직책구분을 손으로 적어 둔 사람 — 임원/Master·R.Master 가 아닌 이름은 '일반', '보직장'만 적은 사람도 명단에 남는다."""
     cases = {'가마스터': 'Master', '나수석': '수석', '다보직': '보직장'}
     ids = {}
     for n, kind in cases.items():
@@ -107,7 +107,7 @@ def test_seed_keeps_hand_typed_title_kinds():
         leaders.save_person_status(ids[n], '직책구분', kind)
     lt.ensure()
     got = {n: (lt.roster_row(pid) or {}).get('직책구분') for n, pid in ids.items()}
-    assert got == {'가마스터': 'Master', '나수석': '수석', '다보직': '보직장'}
+    assert got == {'가마스터': '일반', '나수석': '일반', '다보직': '보직장'}
     assert lt.roster_row(ids['다보직'])['보직장'] == 'O'
 
 
@@ -131,3 +131,23 @@ def test_post_holder_change_and_exec_leaving(env):
     lee = [r for r in lt.roster('2026-08-31') if r['성명'] == '이전무']
     assert lee and lee[0]['직책구분'] == '임원/Master'
     assert '이전무' not in _names('2026-09-01')
+
+
+def test_titles_are_only_exec_master_or_r_master():
+    """직책은 임원/Master · R.Master 둘뿐 — 그 밖에 적은 이름은 '일반', 보직이 있으면 '일반'은 보지 않는다."""
+    assert [lt.norm_title(v) for v in ('R. Master', 'rmaster', '임원 / Master', 'Master', '수석', '')] == \
+        ['R.Master', 'R.Master', '임원/Master', '일반', '일반', '']
+    a = leaders.add_leader('가마스터', '', 'AI팀')
+    b = leaders.add_leader('나팀장', '팀장', 'AI팀')
+    leaders.save_person_status(a['id'], '직책구분', 'Master')
+    leaders.save_person_status(b['id'], '보직장', 'O')
+    leaders.save_person_status(b['id'], '직책구분', '수석')
+    lt.ensure()
+    assert lt.roster_row(a['id'])['직책구분'] == '일반'
+    assert lt.roster_row(b['id'])['직책구분'] == '보직장'  # 보직이 있으면 '일반' 직책은 보지 않는다
+    lt.set_cell('', b['id'], '직책구분', 'r.master')
+    assert lt.roster_row(b['id'])['직책구분'] == 'R.Master'
+    with pytest.raises(ValueError, match='끝내세요'):
+        lt.set_cell('', b['id'], '직책구분', '일반')
+    t = lt.add_term(a['id'], lt.TITLE, '수석연구원', '2026-01-01')
+    assert t['title'] == '일반'
