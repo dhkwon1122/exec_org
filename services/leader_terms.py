@@ -358,6 +358,10 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
             row[c] = v
             if c in t['values'] and str(v) != str(sait.get(c, '')):
                 edited.add(c)
+        for c in t['values'].get('_blank') or []:  # 화면에서 비운 칸 — 불러온 값·다른 기간 값 대신 빈 값
+            if row.get(c):
+                edited.add(c)
+            row[c] = ''
     if posts and posts[0]['source'] == 'sait' and posts[0]['edited']:
         edited.add('보직 수행시작일')
     return {**row, 'id': p.id, 'role': p.role or '', 'former': False, 'edited': sorted(edited),
@@ -475,12 +479,19 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
     if not ts:
         leaders.save_person_status(person_id, column, value)
         return
-    main = ts[0]
+    main = ts[0]  # 맨 앞 기간 — 명단 줄에서 값이 가장 앞서는 기간 (row_for)
     vals = dict(main['values'])
+    blank = [c for c in vals.get('_blank') or [] if c != column]
     if value:
         vals[column] = value
     else:
         vals.pop(column, None)
+        if column not in ORG_COLS:  # 비우면 빈 값으로 (불러온 값·다른 기간 값이 다시 나오지 않게) — 조직 칸은 조직으로
+            blank.append(column)
+    if blank:
+        vals['_blank'] = blank
+    else:
+        vals.pop('_blank', None)
     update_term(main['id'], values=vals)
 
 

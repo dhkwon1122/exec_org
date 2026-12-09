@@ -243,3 +243,22 @@ def test_org_order_follows_latest_org_codes(env):
     _team(env, renum)
     leader_sync.sync_leaders()
     assert [n for n in _names(today) if n in ('박팀장', '정그룹')] == ['정그룹', '박팀장']
+
+
+def test_clearing_a_cell_saves_blank(env):
+    """칸을 비우기만 해도 저장 — 불러온 값(구분·과제명)·다른 기간·사람에게 붙은 값이 다시 나오지 않는다.
+    조직 칸(Platform·그룹·과제/파트명)은 비우면 보직의 조직으로. 다시 적으면 그 값."""
+    leader_sync.sync_leaders()
+    r = next(x for x in lt.roster() if x['과제명'] and x['구분'])
+    pid = r['id']
+    lt.set_cell('', pid, '과제명', '')
+    lt.set_cell('', pid, '구분', '')
+    got = lt.roster_row(pid)
+    assert (got['과제명'], got['구분']) == ('', '') and {'과제명', '구분'} <= set(got['edited'])
+    leader_sync.sync_leaders()  # 다시 불러와도 빈 값 그대로
+    assert (lt.roster_row(pid)['과제명'], lt.roster_row(pid)['구분']) == ('', '')
+    assert next(x for x in leaders.list_status() if x['id'] == pid)['과제명'] == ''
+    lt.set_cell('', pid, '과제명', '새 과제')
+    assert lt.roster_row(pid)['과제명'] == '새 과제' and lt.roster_row(pid)['구분'] == ''
+    lt.set_cell('', pid, 'Platform', '')
+    assert lt.roster_row(pid)['Platform'] == r['Platform']
