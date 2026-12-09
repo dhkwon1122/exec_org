@@ -299,7 +299,7 @@ def test_head_columns_follow_assignment_title(env):
         ('AI팀', 'R&D', 'AI센터', 'AI팀', '', '1010', 'D-AI', 'D-C', '', 'L003', '최예전', 'PL', '', '2026', '09', '30')]
     _team(env, team)
     got = {x['name']: x['status'] for x in leader_sync.fetch_leaders()}
-    assert (got['박팀장']['보직구분'], got['박팀장']['보직상세']) == ('5. 파트장/TL(공식)', '51. PM(공식)')
+    assert (got['박팀장']['보직구분'], got['박팀장']['보직상세']) == ('5. 파트장/PM(공식)', '51. PM(공식)')
     assert (got['최예전']['보직구분'], got['최예전']['보직상세']) == ('4. 그룹장/PL', '41. PL')  # 단계 칸이 비어도 직책명으로
 
 

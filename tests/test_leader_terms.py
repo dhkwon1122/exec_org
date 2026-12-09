@@ -140,6 +140,9 @@ def test_codes_for_title_and_post_with_free_text():
         ['2. DE/R.Master', '2. DE/R.Master', '1. 임원/Master', '1. 임원/Master', '2. DE/R.Master', '수석', '']
     assert [lc.norm_kind(v) for v in ('3', '팀장', 'PL', '파트장(비공식)', 'TF')] == \
         ['3. 팀장', '3. 팀장', '4. 그룹장/PL', '6. 파트장/PM(비공식)', 'TF']
+    # 5 는 파트장/PM(공식) — 예전 이름(파트장/TL(공식))·파트장/PM 으로 적어도 5
+    assert [lc.norm_kind(v) for v in ('5. 파트장/TL(공식)', '파트장/TL(공식)', '파트장/PM', 'TL', '파트장/PM(비공식)')] == \
+        ['5. 파트장/PM(공식)'] * 4 + ['6. 파트장/PM(비공식)']
     assert [lc.norm_detail(v) for v in ('20', '센터장', 'T/F장', 'pm', '61 PM(비공식)', '본부장')] == \
         ['20. 센터장', '32. 센터장', '42. T/F장', '51. PM(공식)', '61. PM(비공식)', '본부장']
     assert [lc.detail_from(t, layer) for t, layer in (('플랫폼장', 1), ('센터장', 1), ('센터장', 0), ('PL', 3),
@@ -189,7 +192,7 @@ def test_old_title_names_and_post_marks_are_migrated():
                                                           ensure_ascii=False)
         s.commit()
     lt.ensure()
-    assert (lt.roster_row(b['id'])['보직구분'], lt.roster_row(b['id'])['보직상세']) == ('5. 파트장/TL(공식)', '50. 파트장(공식)')
+    assert (lt.roster_row(b['id'])['보직구분'], lt.roster_row(b['id'])['보직상세']) == ('5. 파트장/PM(공식)', '50. 파트장(공식)')
     with db.SessionLocal() as s:
         for t, name in ((s.get(LeaderTerm, lt.terms_of(a['id'])[0]['id']), 'R.Master'),):
             t.title = name

@@ -82,7 +82,7 @@ def post_detail(t: dict) -> str:
 def post_kind(t: dict) -> str:
     """보직 기간의 보직구분 — 고친 값, 없으면 보직상세 코드(십의 자리), 그것도 아니면 직책명·조직 단계로."""
     if t['values'].get('보직구분'):
-        return t['values']['보직구분']
+        return norm_kind(t['values']['보직구분'])  # 예전 이름으로 저장한 코드 값도 지금 이름으로
     layer = t['layer'] or 0
     return kind_from(post_detail(t)) or kind_from(detail_from(t['title'], layer), layer)  # 주관식 상세면 직책명으로
 
