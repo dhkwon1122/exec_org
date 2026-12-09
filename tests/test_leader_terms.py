@@ -311,6 +311,25 @@ def test_member_count_follows_leader_db_org(env):
     assert next(r for r in lt.roster() if r['성명'] == '오파트')['부서원 수'] == '3'
     lt.set_cell('', oh['id'], '부서원 수', '10')
     assert next(r for r in lt.roster() if r['성명'] == '오파트')['부서원 수'] == '10'
+    lt.set_cell('', oh['id'], '부서원 수', '')  # 비우면 빈칸으로 저장 — 자동 숫자가 다시 나오지 않는다
+    got = next(r for r in lt.roster() if r['성명'] == '오파트')
+    assert got['부서원 수'] == '' and '부서원 수' in got['edited']
+    leader_sync.sync_leaders()  # 다시 불러와도 빈칸
+    assert next(r for r in lt.roster() if r['성명'] == '오파트')['부서원 수'] == ''
+    leaders.reset_person_status(oh['id'], '부서원 수')  # ✎ 'People in SAIT에서 불러오기'
+    got = next(r for r in lt.roster() if r['성명'] == '오파트')
+    assert got['부서원 수'] == '3' and '부서원 수' not in got['edited']
+
+
+def test_member_count_kept_for_post_only_in_leader_db():
+    """People in SAIT 에서는 보직이 없지만(일반) 리더 DB 에 보직 기간이 있으면 부서원 수를 보인다."""
+    import json
+    a = store.create_person('나보직', position='CL4', role='leader', source_id='B9')
+    lt.add_term(a['id'], lt.POST, '팀장', '2024-01-01', '', org_levels={1: 'AI센터', 2: 'AI팀'}, layer=2)
+    with db.SessionLocal() as s:
+        s.get(db.Person, a['id']).leader_info = json.dumps({'부서원 수': '7', '보직구분': '9. 일반'})
+        s.commit()
+    assert lt.roster_row(a['id'])['부서원 수'] == '7'
 
 
 def test_post_detail_fills_post_name():

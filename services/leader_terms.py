@@ -329,7 +329,7 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
                    key=lambda t: (rank(post_kind(t), 8), t['layer'] or 9, t['org']))  # 큰 보직 먼저
     titles = sorted((t for t in ts if t['kind'] == TITLE and t['title'] != GENERAL),
                     key=lambda t: _title_rank(t['title']))
-    row, edited = leaders._status_of(p)  # 사람 칸 + 사람에게 붙은 값(기간에 값이 없을 때)
+    row, edited = leaders._status_of(p, hide_count=False)  # 사람 칸 + 사람에게 붙은 값(기간에 값이 없을 때)
     when = date.fromisoformat(day)
     if posts:
         main = posts[0]

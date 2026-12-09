@@ -304,7 +304,8 @@ def layout(**_):
         ),
         html.Div(['칸을 누르고 고친 뒤 Enter — 바로 저장됩니다. 과제구분처럼 불러올 수 없는 칸을 채우세요. ',
                   'Platform·그룹·부서명·부서원 수(회색)는 사번으로 People in SAIT 에서 읽는 칸인데, 틀리면 고칠 수 있습니다 — '
-                  '고친 칸은 노랗게 보이고 다시 불러와도 고친 값이 앞서며, 칸을 비우면 SAIT 값으로 돌아갑니다. '
+                  '고친 칸은 노랗게 보이고 다시 불러와도 고친 값이 앞서며, 칸을 비우면 SAIT 값으로 돌아갑니다 '
+                  '(부서원 수는 비우면 빈칸으로 저장 — 자동 숫자로는 ✎ 의 \'People in SAIT에서 불러오기\'). '
                   '보직 수행기간은 보직 수행시작일로 계산하는 칸이라 고치지 않습니다. '
                   '보직 수행시작일은 2023.3.1 · 20230301 처럼 넣어도 2023-03-01 로 맞춥니다. ',
                   '"상세"는 기록·경력·평가·리더십진단 화면. 표 머리 아래 칸에 글자를 넣으면 그 칸으로 거릅니다 (예: 보직구분에 팀장). 직책구분·보직구분·보직상세는 ✎ 에서 목록으로 고르거나 직접 적을 수 있습니다.'],
@@ -632,10 +633,32 @@ def _field(c: str, v: str, live: bool, sait: dict, i: int = 0, seen: list[str] |
             toggle_class_name='border', toggle_style={'background': 'var(--bs-body-bg)', 'color': 'inherit'},
             class_name='le-opts')], size='sm')
     note = (html.Div(f"SAIT 값: {sait.get(c) or '(없음)'} — 비우면 SAIT 값으로", className='text-muted',
-                     style={'fontSize': '0.72rem'}) if live and c in sait else None)
+                     style={'fontSize': '0.72rem'}) if live and c in sait and c not in leaders.BLANKABLE else None)
+    if c in leaders.BLANKABLE:  # 비우면 빈칸으로 저장 — 자동 숫자로는 이 버튼
+        ctl = dbc.InputGroup([ctl, dbc.Button('People in SAIT에서 불러오기', id={'type': 'le-sait', 'col': c},
+                                              size='sm', color='secondary', outline=True,
+                                              title='고친 값·비운 것을 지우고 리더 DB 의 과제/파트명 조직 인원'
+                                                    '(People in SAIT 기준, 하위 조직 포함)으로')], size='sm')
+        note = html.Div('비우면 빈칸으로 저장', className='text-muted', style={'fontSize': '0.72rem'})
     return dbc.Col([dbc.Label(leaders.label(c), className='small mb-0'), ctl,
                     html.Datalist([html.Option(value=x) for x in opts], id=dl) if opts else None, note],
                    md=4, className='mb-2')
+
+
+@callback(Output({'type': 'le-f', 'col': '부서원 수'}, 'value', allow_duplicate=True),
+          Output('le-orig', 'data', allow_duplicate=True), Output('ld-saved', 'children', allow_duplicate=True),
+          Output('ld-refresh', 'data', allow_duplicate=True),
+          Input({'type': 'le-sait', 'col': ALL}, 'n_clicks'), State('le-key', 'data'), State('le-orig', 'data'),
+          State('ld-date', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
+def reload_from_sait(clicks, key, orig, day, n):
+    """✎ 의 'People in SAIT에서 불러오기' — 고친 값(비운 것 포함)을 지우고 자동 값으로 (바로 저장)."""
+    t = ctx.triggered_id
+    if not t or not any(clicks or []) or key is None:
+        return (no_update,) * 4
+    c = t['col']
+    leaders.reset_person_status(int(key), c)
+    v = str((leader_terms.roster_row(int(key), day or None) or {}).get(c) or '')
+    return v, {**(orig or {}), c: v}, f"{c}: People in SAIT 값으로 되돌렸습니다 ({v or '빈칸'}).", (n or 0) + 1
 
 
 @callback(Output({'type': 'le-f', 'col': MATCH}, 'value'), Input({'type': 'le-o', 'col': MATCH, 'v': ALL}, 'n_clicks'),
