@@ -81,7 +81,7 @@ def layout(**_):
                          className='small text-muted mb-1'),
                 html.Div('보직 이력', className='small fw-semibold mt-2'),
                 _terms_table('le-post-table', [
-                    {'id': 'title', 'name': '직책명'},
+                    {'id': 'title', 'name': '보직명'},
                     {'id': 'pk', 'name': '보직구분'}, {'id': 'pd', 'name': '보직상세'},
                     {'id': 'L1', 'name': 'Platform'}, {'id': 'L2', 'name': '그룹'}, {'id': 'L3', 'name': '과제/파트'}]),
                 html.Div('직책 이력', className='small fw-semibold mt-3'),
@@ -701,7 +701,7 @@ def _term_rows(pid, day) -> tuple[list[dict], list[dict]]:
     return [r for r in out if r['kind'] == leader_terms.POST], [r for r in out if r['kind'] != leader_terms.POST]
 
 
-_TERM_POST_FIELDS = [('title', '직책명', []), ('pk', '보직구분', leader_codes.POST_KIND_OPTIONS),
+_TERM_POST_FIELDS = [('title', '보직명', []), ('pk', '보직구분', leader_codes.POST_KIND_OPTIONS),
                      ('pd', '보직상세', leader_codes.POST_DETAIL_OPTIONS),
                      ('L1', 'Platform', []), ('L2', '그룹', []), ('L3', '과제/파트', [])]
 _TERM_TITLE_FIELDS = [('title', '직책구분', leader_codes.TITLE_OPTIONS)]
@@ -746,13 +746,21 @@ def _term_form(t: dict):
     head = [html.Span(f"{t['kind']} 이력 고치기", className='fw-semibold me-2'),
             html.Span(f"{v['start'] or '?'} ~ {v['end'] or '지금'} · {src}", className='small text-muted')]
     body = dbc.Row([_term_input(c, lab, v[c], opts, md=4 if post else 6,
-                                hint='코드나 이름 (비우면 직책명으로)' if c in ('pk', 'pd') else
+                                hint='코드나 이름 (비우면 보직명으로)' if c in ('pk', 'pd') else
                                 ('코드나 이름 — DE·R.Master 등' if not post else ''))
                     for c, lab, opts in fields]
                    + [_term_input('start', '시작일', v['start'], [], md=3, kind='date'),
                       _term_input('end', '종료일 (비우면 지금도 맡음)', v['end'], [], md=3, kind='date'),
                       _term_input('note', '메모', v['note'], [], md=6)], className='g-2')
     return head, body
+
+
+@callback(Output({'type': 'lt-f', 'col': 'title'}, 'value', allow_duplicate=True),
+          Input({'type': 'lt-f', 'col': 'pd'}, 'value'), State('le-term-id', 'data'), prevent_initial_call=True)
+def fill_post_name(detail, term_id):
+    """보직상세를 고르거나 적으면 보직명에 그 이름(괄호 뺀 것)을 먼저 넣는다 — 그 뒤 보직명을 고쳐도 된다."""
+    name = leader_codes.detail_name(detail) if detail else ''
+    return name or no_update
 
 
 @callback(Output({'type': 'lt-f', 'col': MATCH}, 'value'), Input({'type': 'lt-o', 'col': MATCH, 'v': ALL}, 'n_clicks'),
@@ -802,7 +810,7 @@ def edit_terms(pcell, tcell, _ap, _at, _s, _d, _b, post_rows, title_rows, values
                 lv = {i: base.get(c, '') for i, c in enumerate(leader_terms.ORG_COLS, start=1) if base.get(c)}
                 t = leader_terms.add_term(int(pid), leader_terms.POST, '', d, '', org_levels=lv,
                                           layer=max(lv) if lv else 0)
-                msg = f'{d}부터 보직을 더했습니다 — 위에서 직책명·조직을 고치세요.'
+                msg = f'{d}부터 보직을 더했습니다 — 위에서 보직상세·보직명·조직을 고치세요.'
             else:
                 t = leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.RMASTER, d, '')
                 msg = f'{d}부터 직책({leader_codes.RMASTER})을 더했습니다 — 다른 직책이면 위에서 고치세요.'
@@ -831,8 +839,9 @@ def edit_terms(pcell, tcell, _ap, _at, _s, _d, _b, post_rows, title_rows, values
             if any(str(new.get(k, '')) != str(old.get(k, '')) for k in new if k not in ('pk', 'pd')):
                 leader_terms.update_term(t['id'], **fields)
             for k, col in (('pk', '보직구분'), ('pd', '보직상세')):
-                if k in new and new[k] != str(old.get(k, '')):
-                    leader_terms.set_post_code(t['id'], col, new[k])
+                if k in new and new[k] != str(old.get(k, '')):  # 보직명을 따로 고쳤으면 보직명은 그대로
+                    leader_terms.set_post_code(t['id'], col, new[k],
+                                               fill_title=new.get('title', '') == str(old.get('title', '')))
             msg, refresh, opened = '이력을 저장했습니다.', True, _term_by_id(pid, t['id'])
         else:
             return out

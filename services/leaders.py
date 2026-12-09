@@ -283,6 +283,8 @@ def _status_of(p: Person) -> tuple[dict, set]:
         row['직책구분'] = EXEC
     row['직책구분'] = norm_title(row['직책구분']) or GENERAL
     row['보직구분'] = norm_kind(row['보직구분']) or NO_POST  # 예전 이름으로 저장한 코드 값도 지금 이름으로
+    if row['보직구분'] == NO_POST:  # 보직이 없으면(해제 포함) 부서원 수를 보이지 않는다
+        row['부서원 수'] = ''
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
