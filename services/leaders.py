@@ -57,38 +57,67 @@ def clean_columns(cols) -> list[str]:
 _ORDER_FILE = 'leader_order.json'
 
 
-def live_order() -> list[int]:
-    """오늘 기준 명단에서 사람이 정한 줄 순서 (사람 id). 없으면 [] — 조직 편제 순."""
+def _read_order() -> dict:
     import os
     try:
         with open(os.path.join(db.DATA_DIR, _ORDER_FILE), encoding='utf-8') as f:
-            return [int(x) for x in json.load(f).get('order') or []]
-    except (OSError, ValueError, AttributeError, TypeError):
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _order_day(day: str | None) -> str:
+    return (day or '')[:10] or date.today().isoformat()
+
+
+def live_order(day: str | None = None) -> list[int]:
+    """기준일(비면 오늘) 명단에서 사람이 정한 줄 순서 (사람 id). 없으면 [] — 조직 편제 순.
+    순서는 기준일마다 저장하고, 그날 저장한 것이 없으면 그 전에 마지막으로 저장한 기준일의 순서를 쓴다
+    (예전 파일의 'order' 는 가장 처음 기준일 순서로)."""
+    cfg, d = _read_order(), _order_day(day)
+    orders = cfg.get('orders') if isinstance(cfg.get('orders'), dict) else {}
+    past = [k for k in orders if k <= d]
+    raw = orders[max(past)] if past else cfg.get('order')
+    try:
+        return [int(x) for x in raw or []]
+    except (ValueError, TypeError):
         return []
 
 
-def set_live_order(ids: list[int]) -> None:
+def order_days() -> list[str]:
+    """순서를 저장해 둔 기준일 (오름차순)."""
+    orders = _read_order().get('orders')
+    return sorted(orders) if isinstance(orders, dict) else []
+
+
+def set_live_order(ids: list[int], day: str | None = None) -> None:
+    """그 기준일(비면 오늘)부터 쓸 순서를 저장 — 다음에 순서를 저장한 기준일 전까지 이어진다. [] 면 편제 순."""
     import os
+    cfg = _read_order()
+    orders = cfg.get('orders') if isinstance(cfg.get('orders'), dict) else {}
+    orders[_order_day(day)] = [int(i) for i in ids]
+    cfg['orders'] = orders
     os.makedirs(db.DATA_DIR, exist_ok=True)
     with open(os.path.join(db.DATA_DIR, _ORDER_FILE), 'w', encoding='utf-8') as f:
-        json.dump({'order': [int(i) for i in ids]}, f)
+        json.dump(cfg, f)
 
 
 def move(person_ids, up: bool, day: str | None = None) -> None:
-    """명단에서 고른 사람을 한 칸 위/아래로 — 그 기준일(비면 오늘)에 보이는 순서 전체를 기억한다(새로 들어온 사람은
-    맨 아래). 순서는 기준일과 상관없이 하나."""
+    """명단에서 고른 사람을 한 칸 위/아래로 — 그 기준일(비면 오늘)에 보이는 순서 전체를 그 기준일 순서로 기억한다
+    (새로 들어온 사람은 맨 아래)."""
     from services import leader_terms
     from services.leader_versions import move_keys
     leader_terms.ensure()
     keys = [str(r['id']) for r in leader_terms.roster(day, include_former=True)]
-    known = live_order()
+    known = live_order(day)
     keys += [str(i) for i in known if str(i) not in keys]  # 그날 명단에 없는 사람의 자리도 지킨다
-    set_live_order([int(k) for k in move_keys(keys, person_ids, up)])
+    set_live_order([int(k) for k in move_keys(keys, person_ids, up)], day)
 
 
-def reset_order() -> None:
-    """사람이 정한 순서를 지우고 조직 편제 순으로."""
-    set_live_order([])
+def reset_order(day: str | None = None) -> None:
+    """그 기준일(비면 오늘)부터 사람이 정한 순서를 풀고 조직 편제 순으로 (다음에 순서를 저장한 기준일 전까지)."""
+    set_live_order([], day)
 
 
 def _read_cfg() -> dict:

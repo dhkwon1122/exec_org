@@ -249,7 +249,7 @@ def layout(**_):
                 dbc.Button(html.I(className='bi bi-arrow-down'), id='ld-down', size='sm', color='secondary', outline=True,
                            disabled=True, title='고른 줄을 한 칸 아래로'),
                 dbc.Button('편제 순', id='ld-order-reset', size='sm', color='secondary', outline=True,
-                           title='오늘 기준 명단의 순서를 조직 편제 순으로 되돌립니다 (직접 옮긴 순서를 지움)'),
+                           title='이 기준일부터 명단 순서를 조직 편제 순으로 되돌립니다 (이 기준일에 직접 옮긴 순서를 지움)'),
             ], className='me-1'),
             dbc.Button([html.I(className='bi bi-layout-three-columns me-1'), '칸 고르기'], id='lc-open', size='sm',
                        color='secondary', outline=True, className='me-1',
@@ -783,18 +783,18 @@ def can_delete(ids):
           State('ld-table', 'selected_row_ids'), State('ld-date', 'value'), State('ld-q', 'value'),
           State('ld-former', 'value'), State('ld-info-refresh', 'data'), prevent_initial_call=True)
 def move_rows(_u, _d, _r, ids, day, q, former, n):
-    """고른 줄을 한 칸 위/아래로 — 고른 채로 두어 여러 번 누를 수 있다. 오늘 기준이면 오늘 명단 순서, 다른 날이면 그 버전."""
+    """고른 줄을 한 칸 위/아래로 — 고른 채로 두어 여러 번 누를 수 있다. 순서는 기준일마다 저장 (다음에 저장한 기준일 전까지 이어짐)."""
     nu = no_update
     trig = ctx.triggered_id
     if not (ctx.triggered and ctx.triggered[0]['value']):
         return (nu,) * 6
     if trig == 'ld-order-reset':  # 머리글을 눌러 정렬해 둔 것도 풀어야 편제 순이 보인다
-        leaders.reset_order()
+        leaders.reset_order(day)
         data, *_ = _render(q, former, day)
-        return data, [], [], '명단 순서를 조직 편제 순으로 되돌렸습니다.', nu, []
+        return data, [], [], '이 기준일부터 명단 순서를 조직 편제 순으로 되돌렸습니다.', nu, []
     if not ids:
         return (nu,) * 6
-    leaders.move(ids, trig == 'ld-up', day=day)  # 순서는 기준일과 상관없이 하나
+    leaders.move(ids, trig == 'ld-up', day=day)  # 그 기준일부터의 순서로 저장
     data, *_ = _render(q, former, day)
     picked = {str(i) for i in ids}
     rows = [i for i, r in enumerate(data) if str(r['id']) in picked]

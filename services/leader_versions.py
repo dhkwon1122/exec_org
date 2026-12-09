@@ -194,7 +194,7 @@ def move_keys(keys_in_order: list[str], picked, up: bool) -> list[str]:
 
 
 def move(day: str, keys, up: bool, by: str = '') -> None:
-    """고른 줄을 한 칸 위/아래로 — 줄 순서는 기준일과 상관없이 하나(사람이 정한 순서)."""
+    """고른 줄을 한 칸 위/아래로 — 그 기준일부터의 순서로 저장 (leaders.move)."""
     leaders.move([int(k) for k in keys or [] if str(k).isdigit()], up, day=day)
 
 

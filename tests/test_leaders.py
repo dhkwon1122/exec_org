@@ -548,7 +548,7 @@ def test_row_refresh_after_edit_shows_saved_values():
 
 
 def test_move_rows_today_and_by_reference_date(tmp_path, monkeypatch):
-    from services import leader_versions, leaders, store
+    from services import leader_terms, leader_versions, leaders, store
     monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
     assert leader_versions.move_keys(['a', 'b', 'c', 'd'], ['c', 'd'], up=True) == ['a', 'c', 'd', 'b']
     assert leader_versions.move_keys(['a', 'b', 'c'], ['a'], up=True) == ['a', 'b', 'c']  # 맨 위에서 멈춤
@@ -564,12 +564,37 @@ def test_move_rows_today_and_by_reference_date(tmp_path, monkeypatch):
     assert names()[-1] == '라'
     leaders.reset_order()
     assert names() == ['가', '나', '다', '라']
-    # 지난 기준일 명단에서 옮겨도 같은 순서 (사람 순서는 하나)
-    rows, _ = leader_versions.rows_for('2026-03-01')
+    # 기준일마다 순서 — 저장한 기준일부터 다음에 저장한 기준일 전까지 이어진다
+    from datetime import date, timedelta
+    today = date.today()
+    past, mid = (today - timedelta(days=60)).isoformat(), (today - timedelta(days=30)).isoformat()
+    on = lambda day: [r['성명'] for r in leader_terms.roster(day)]  # noqa: E731
+    assert on(past) == ['가', '나', '다']  # 라는 오늘 들어와 지난 기준일 명단에 없다
+    leaders.move([ids[2]], up=True, day=past)  # 지난 기준일에 다를 한 칸 위로
+    assert on(past) == ['가', '다', '나'] and on(mid) == ['가', '다', '나']
+    assert names() == ['가', '나', '다', '라']  # 오늘은 위에서 편제 순으로 되돌려 둔 그대로
+    leaders.move([ids[0]], up=False)  # 오늘 가를 아래로 — 지난 기준일 순서는 그대로
+    assert names() == ['나', '가', '다', '라'] and on(past) == ['가', '다', '나']
+    assert on(today.isoformat()) == names()
+    leaders.reset_order(mid)  # 가운데 날부터 편제 순 — 오늘 순서·지난 기준일 순서는 그대로
+    assert on(mid) == ['가', '나', '다'] and on(past) == ['가', '다', '나'] and names()[0] == '나'
+    assert leaders.order_days() == [past, mid, today.isoformat()]
+    # 지난 기준일 명단(버전 화면)에서 옮겨도 그 기준일 순서로
+    rows, _ = leader_versions.rows_for(past)
     first = leader_versions.row_key(rows[0])
-    leader_versions.move('2026-03-01', [first], up=False)
-    assert leader_versions.row_key(leader_versions.rows_for('2026-03-01')[0][1]) == first
-    assert names()[1] == rows[0]['성명'] and d['id']
+    leader_versions.move(past, [first], up=False)
+    assert leader_versions.row_key(leader_versions.rows_for(past)[0][1]) == first and names()[0] == '나'
+
+
+def test_old_order_file_is_the_first_order(tmp_path, monkeypatch):
+    """예전 파일(기준일 없는 순서 하나)은 처음 순서로 — 순서를 저장한 기준일 전에는 그 순서."""
+    import json
+    from services import leaders
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    (tmp_path / 'leader_order.json').write_text(json.dumps({'order': [3, 1, 2]}), encoding='utf-8')
+    assert leaders.live_order() == [3, 1, 2] and leaders.live_order('2020-01-01') == [3, 1, 2]
+    leaders.set_live_order([1, 2, 3], '2026-01-01')
+    assert leaders.live_order('2025-12-31') == [3, 1, 2] and leaders.live_order('2026-01-02') == [1, 2, 3]
 
 
 def test_overwrite_reference_date_from_excel(tmp_path, monkeypatch):
