@@ -330,6 +330,20 @@ def org_order(dep_id: str = '', org: str = '', sid: str = '', fallback=None) -> 
     return []
 
 
+def org_members(levels) -> str | None:
+    """조직 부서원 전체 수(하위 조직·조직장 포함, 마지막으로 불러온 People in SAIT 기준) — levels 는 리더 DB 의
+    [Platform, 그룹, 과제/파트명]. 적힌 가장 아래 단계 조직의 수(경로로, 못 찾으면 이름이 하나뿐인 조직으로).
+    모르면 None."""
+    lv = [str(x or '').strip() for x in levels]
+    while lv and not lv[-1]:
+        lv.pop()
+    if not lv:
+        return None
+    m = org_order_map()
+    hit = m.get('count:' + '>'.join(lv)) or m.get(f'count:name:{lv[-1]}')
+    return str(hit[0]) if hit else None
+
+
 def sort_key(r: dict) -> tuple:
     """명단 정렬 — 조직 건제 순(People in SAIT 팀/리더 참조의 조직코드 오름차순 — 보직이면 맡은 조직, 아니면 소속 조직;
     조직을 모르는 임원은 맨 위, 그 밖은 맨 아래), 한 조직 안에서는 보직상세 순(10 원장 … 61 PM(비공식), 보직 없으면 뒤)

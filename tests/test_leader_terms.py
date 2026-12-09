@@ -288,13 +288,29 @@ def test_member_count_is_whole_part_org(env):
     people = [p if p[0] != 'M001' else p[:3] + ('일반파트',) + p[4:] for p in PEOPLE]  # 서마스터 → 일반파트 소속
     people.append(('P001', '오파트', '일반파트', '일반파트', 'CL3', '', '', '재직', '2026', '9', 'Y', '1985', '2012-01-01', ''))
     people.append(('P002', '유연구', '일반파트', '일반파트', 'CL2', '', '', '재직', '2026', '9', 'Y', '1990', '2016-01-01', ''))
+    people.append(('P003', '나팀원', 'AI팀', 'AI팀', 'CL2', '', '', '재직', '2026', '9', 'Y', '1991', '2017-01-01', ''))
     _text_table(env, 'researchers', COLS, people)
     _team(env, TEAM + [('일반파트', 'R&D', 'AI센터', 'AI팀', '일반파트', '1011', 'D-P', 'D-AI', '3', 'P001', '오파트',
                         '파트장', '', '2026', '09', '30')])
     leader_sync.sync_leaders()
     rows = {r['성명']: r for r in lt.roster()}
     assert rows['오파트']['과제/파트명'] == '일반파트' and rows['오파트']['부서원 수'] == '3'  # 본인·서마스터·유연구
-    assert rows['박팀장']['부서원 수'] == '3'  # AI팀 (과제/파트명 없음) — 하위 일반파트 포함
+    assert rows['박팀장']['부서원 수'] == '4'  # AI팀 (과제/파트명 없음) — 나팀원 + 하위 일반파트 3명
+
+
+def test_member_count_follows_leader_db_org(env):
+    """부서원 수는 리더 DB 에 적힌 과제/파트명(없으면 그룹) 조직 기준 — People in SAIT 에서는 하위 조직장이어도
+    리더 DB 에서 상위 조직으로 바꿔 두면 상위 조직 전체 수. 직접 적은 부서원 수는 그대로."""
+    test_member_count_is_whole_part_org(env)
+    oh = next(r for r in lt.roster() if r['성명'] == '오파트')
+    post = lt.covering(oh['id'], lt._day(''))[0]
+    lt.update_term(post['id'], org_levels={1: 'AI센터', 2: 'AI팀'}, layer=2)  # ✎ 이력에서 AI팀(상위) 리더로
+    oh = next(r for r in lt.roster() if r['성명'] == '오파트')
+    assert oh['그룹'] == 'AI팀' and oh['과제/파트명'] == '' and oh['부서원 수'] == '4'
+    lt.set_cell('', oh['id'], '과제/파트명', '일반파트')
+    assert next(r for r in lt.roster() if r['성명'] == '오파트')['부서원 수'] == '3'
+    lt.set_cell('', oh['id'], '부서원 수', '10')
+    assert next(r for r in lt.roster() if r['성명'] == '오파트')['부서원 수'] == '10'
 
 
 def test_post_detail_fills_post_name():
