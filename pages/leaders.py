@@ -21,56 +21,71 @@ _PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에
                ('extras', '경력·발령 · 평가 · 리더십진단')]
 
 
+def _terms_table(tid: str, cols: list[dict]):
+    """✎ 창의 기간 표 (보직 이력·직책 이력) — 보기만, 줄을 누르면 위에서 고친다."""
+    return dash_table.DataTable(
+        id=tid, data=[], editable=False, page_action='none', cell_selectable=True,
+        columns=cols + [{'id': 'start', 'name': '시작일'}, {'id': 'end', 'name': '종료일'},
+                        {'id': 'src', 'name': '출처', 'editable': False}, {'id': 'note', 'name': '메모'}],
+        style_cell={'fontSize': '0.78rem', 'fontFamily': 'inherit', 'padding': '3px 5px', 'textAlign': 'left',
+                    'minWidth': '60px', 'whiteSpace': 'normal', 'height': 'auto'},
+        style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)'},
+        style_data_conditional=[{'if': {'filter_query': '{covers} = 1'}, 'backgroundColor': 'rgba(13,110,253,.08)'},
+                                {'if': {'column_id': 'src'}, 'color': '#6c757d'},
+                                {'if': {'state': 'active'}, 'backgroundColor': 'rgba(13,110,253,.2)',
+                                 'border': '1px solid rgba(13,110,253,.5)'}],
+        style_table={'cursor': 'pointer'})
+
+
 def layout(**_):
     return html.Div(className='page-wide', children=[
         ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE·Research Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
         dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
+        dcc.Store(id='le-orig'),  # 줄 고치기 창을 열 때의 위쪽 칸 값 — 바뀐 칸만 저장
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle(id='le-head')),
             dbc.ModalBody([
-                html.Div(id='le-hint', className='small text-muted mb-2'),
-                html.Div(id='le-body'),
-                dbc.Alert(id='le-error', color='warning', is_open=False, className='small py-1 mt-2 mb-0'),
+                html.Div(id='le-person', children=[
+                    html.Div(id='le-hint', className='small text-muted mb-2'),
+                    html.Div(id='le-body'),
+                    dbc.Alert(id='le-error', color='warning', is_open=False, className='small py-1 mt-2 mb-0'),
+                ]),
+                html.Div(id='le-term-form', style={'display': 'none'}, children=[  # 아래 이력 줄을 누르면 여기서 고친다
+                    html.Div(className='p-2 border rounded', style={'background': 'var(--bs-tertiary-bg)'}, children=[
+                        html.Div(id='lt-head', className='mb-2'),
+                        html.Div(id='lt-fields'),
+                        html.Div([dbc.Button('이력 저장', id='lt-save', size='sm', color='primary', className='me-1'),
+                                  dbc.Button('이력 지우기', id='lt-delete', size='sm', color='danger', outline=True,
+                                             className='me-1'),
+                                  dbc.Button('돌아가기', id='lt-back', size='sm', color='secondary', outline=True,
+                                             className='me-2'),
+                                  html.Span(id='lt-msg', className='small')], className='d-flex align-items-center'),
+                    ]),
+                ]),
+                dcc.Store(id='le-term-id'), dcc.Store(id='lt-orig'),
                 html.Hr(className='my-3'),
                 html.Div([
                     html.Span('보직·직책 기간', className='fw-semibold me-2'),
                     dbc.Button([html.I(className='bi bi-plus-lg me-1'), '보직'], id='le-add-post', size='sm',
                                color='secondary', outline=True, className='me-1',
-                               title='이 기준일부터 맡은 보직(조직장) 기간을 더합니다 — 조직·직책명은 표에서 적기'),
+                               title='이 기준일부터 맡은 보직(조직장) 기간을 더하고 위에서 엽니다'),
                     dbc.Button([html.I(className='bi bi-plus-lg me-1'), '직책'], id='le-add-title', size='sm',
                                color='secondary', outline=True, className='me-1',
-                               title='이 기준일부터 맡은 직책(3. Research Master) 기간을 더합니다 — 다른 직책이면 직책 칸을 고치기'),
+                               title='이 기준일부터 맡은 직책(3. Research Master) 기간을 더하고 위에서 엽니다'),
                     html.Span(id='le-terms-msg', className='small ms-2'),
                 ], className='d-flex align-items-center flex-wrap mb-1'),
-                html.Div('칸을 고치면 바로 저장됩니다. 종료일을 비우면 지금도 맡고 있는 것. 기준일 명단은 그날 걸친 기간으로 '
-                         '정해지고, 보직이면 조직(Platform·그룹·과제/파트)과 보직 수행시작일, 직책이면 직책구분과 '
-                         '직책 수행시작일이 여기서 나옵니다. 직책: 1. 임원/Master · 2. Distinguished Engineer · 3. Research Master · 9. 일반. '
-                         '보직구분·보직상세는 직책명으로 정해지고(비우면 다시 직책명으로) 고칠 수 있습니다 — '
-                         '보직구분 1. 사업부장 · 2. 실장 · 3. 팀장 · 4. 그룹장/PL · 5. 파트장/PM(공식) · 6. 파트장/PM(비공식) · 9. 일반, '
-                         '보직상세 10. 원장 · 11. 부원장 · 20. 센터장 · 30. 플랫폼장 · 31. 팀장 · 32. 센터장 · 40. 그룹장 · 41. PL · '
-                         '42. T/F장 · 50. 파트장(공식) · 51. PM(공식) · 60. 파트장(비공식) · 61. PM(비공식). 코드나 이름만 적어도 되고, '
-                         '목록에 없는 말은 적은 그대로 둡니다. 불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
+                html.Div('이력 줄을 누르면 위에서 고칩니다. 파란 줄이 이 기준일에 걸친 기간이고, 명단의 조직·보직구분·보직상세·'
+                         '직책구분·수행시작일은 여기서 나옵니다. 종료일이 비어 있으면 지금도 맡고 있는 것.',
                          className='small text-muted mb-1'),
-                dash_table.DataTable(
-                    id='le-terms-table', data=[], editable=True, row_deletable=True, page_action='none',
-                    columns=[{'id': 'kind', 'name': '구분', 'presentation': 'dropdown'},
-                             {'id': 'title', 'name': '직책명 / 직책구분'},
-                             {'id': 'pk', 'name': '보직구분'}, {'id': 'pd', 'name': '보직상세'},
-                             {'id': 'L1', 'name': 'Platform'}, {'id': 'L2', 'name': '그룹'},
-                             {'id': 'L3', 'name': '과제/파트'},
-                             {'id': 'start', 'name': '시작일'}, {'id': 'end', 'name': '종료일'},
-                             {'id': 'src', 'name': '출처', 'editable': False}, {'id': 'note', 'name': '메모'}],
-                    dropdown={'kind': {'options': [{'label': k, 'value': k} for k in leader_terms.KINDS],
-                                       'clearable': False}},
-                    style_cell={'fontSize': '0.78rem', 'fontFamily': 'inherit', 'padding': '3px 5px', 'textAlign': 'left',
-                                'minWidth': '60px', 'whiteSpace': 'normal', 'height': 'auto'},
-                    style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)'},
-                    style_data_conditional=[{'if': {'filter_query': '{covers} = 1'}, 'backgroundColor': 'rgba(13,110,253,.08)'},
-                                            {'if': {'column_id': 'src'}, 'color': '#6c757d'}],
-                    css=[{'selector': '.Select-menu-outer', 'rule': 'display: block !important'}],
-                ),
+                html.Div('보직 이력', className='small fw-semibold mt-2'),
+                _terms_table('le-post-table', [
+                    {'id': 'title', 'name': '직책명'},
+                    {'id': 'pk', 'name': '보직구분'}, {'id': 'pd', 'name': '보직상세'},
+                    {'id': 'L1', 'name': 'Platform'}, {'id': 'L2', 'name': '그룹'}, {'id': 'L3', 'name': '과제/파트'}]),
+                html.Div('직책 이력', className='small fw-semibold mt-3'),
+                _terms_table('le-title-table', [{'id': 'title', 'name': '직책구분'}]),
             ]),
             dbc.ModalFooter([dbc.Button('취소', id='le-cancel', color='secondary', outline=True),
                              dbc.Button('저장', id='le-save', color='primary')]),
@@ -310,6 +325,8 @@ def _is_today(day: str | None) -> bool:
 
 
 _LOCKED = tuple(leader_terms.TERM_COMPUTED)  # 기간으로 계산하는 칸 (수행기간)
+# ✎ 창 위쪽에서 빼는 칸 — 보직·직책 기간으로 정해져 아래 기간 표에서만 고친다 (두 곳에서 고치면 서로 덮어씀)
+_FROM_TERMS = _LOCKED + leader_terms.ORG_COLS + leader_terms.CODE_COLS + leader_terms.TERM_DATE_COLS
 
 
 def _columns(live: bool, cols: list[str]) -> list[dict]:
@@ -633,35 +650,41 @@ def pick_option(clicks, labels):
 
 @callback(Output('le-modal', 'is_open'), Output('le-head', 'children'), Output('le-hint', 'children'),
           Output('le-body', 'children'), Output('le-key', 'data'), Output('le-error', 'is_open'),
-          Output('ld-table', 'active_cell'), Output('le-terms-table', 'data'), Output('le-terms-msg', 'children'),
+          Output('ld-table', 'active_cell'), Output('le-post-table', 'data'), Output('le-title-table', 'data'),
+          Output('le-terms-msg', 'children'), Output('le-orig', 'data'),
+          Output('le-person', 'style'), Output('le-term-form', 'style'),
           Input('ld-table', 'active_cell'), State('ld-table', 'derived_viewport_data'), State('ld-table', 'data'),
           State('ld-table', 'columns'), State('ld-date', 'value'), prevent_initial_call=True)
 def open_row_editor(cell, view, rows, columns, day):
     """줄 맨 앞 ✎ 를 누르면 그 줄의 칸을 입력 칸으로 (표 칸을 바로 고치기보다 한글 입력·날짜 고르기가 편하게)."""
     nu = no_update
     if not cell or cell.get('column_id') != _EDIT:
-        return (nu,) * 9
+        return (nu,) * 13
     shown = view if view is not None else rows
     rid = cell.get('row_id')
     row = next((r for r in rows or [] if r['id'] == rid), None) if rid is not None else \
         (shown[cell['row']] if shown and cell.get('row', -1) < len(shown) else None)
     if row is None:
-        return (nu,) * 9
+        return (nu,) * 13
     live = _is_today(day)
-    locked = _LOCKED
-    cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META and c['id'] not in locked]
+    cols = [c['id'] for c in columns or [] if c['id'] not in _ROW_META and c['id'] not in _FROM_TERMS]
     sait = leaders.sait_values(int(row['id'])) if live and str(row['id']).isdigit() else {}
     # 이 칸에 다른 리더들이 쓴 값 — 보기로 (사람마다 다른 사번·이름·Knox ID·날짜는 빼고)
     seen = {c: sorted({str(r.get(c) or '').strip() for r in rows or []} - {''}) for c in cols if c not in _NO_OPTIONS}
     body = dbc.Row([_field(c, str(row.get(c) or ''), live, sait, i, seen.get(c)) for i, c in enumerate(cols)],
                    className='g-2')
     when = '오늘 기준' if live else f'{day} 기준'
-    hint = (f'{when} 명단의 이 줄을 고칩니다. 바뀐 칸만 저장합니다 — 과제구분·과제명 등은 그날 걸친 기간에, '
-            '사번·성명·CL·Knox ID·부서명은 사람에게.')
-    return True, f"{row.get('성명') or ''} 고치기", hint, body, row['id'], False, None, _term_rows(row['id'], day), ''
+    hint = (f'{when} 명단의 이 줄을 고칩니다. 아래 칸은 \'저장\'을 눌러야 저장되고 바뀐 칸만 저장합니다 — '
+            '과제구분·과제명 등은 그날 걸친 기간에, 사번·성명·CL·Knox ID·부서명은 사람에게. '
+            '조직·보직구분·보직상세·직책구분·수행시작일은 맨 아래 보직·직책 이력에서 고칩니다 (바로 저장).')
+    posts, titles = _term_rows(row['id'], day)
+    orig = {c: str(row.get(c) or '').strip() for c in cols}
+    return (True, f"{row.get('성명') or ''} 고치기", hint, body, row['id'], False, None, posts, titles, '', orig,
+            {}, {'display': 'none'})
 
 
-def _term_rows(pid, day) -> list[dict]:
+def _term_rows(pid, day) -> tuple[list[dict], list[dict]]:
+    """→ (보직 이력 줄, 직책 이력 줄)."""
     d = day or date.today().isoformat()
     out = []
     for t in leader_terms.terms_of(int(pid)):
@@ -673,68 +696,163 @@ def _term_rows(pid, day) -> list[dict]:
                     'L1': lv.get(1, ''), 'L2': lv.get(2, ''),
                     'L3': lv.get(3, ''), 'start': t['start'], 'end': t['end'], 'src': src, 'note': t['note'],
                     'covers': 1 if leader_terms.covers(t, d) else 0})
-    return out
+    return [r for r in out if r['kind'] == leader_terms.POST], [r for r in out if r['kind'] != leader_terms.POST]
 
 
-def _term_fields(r: dict) -> dict:
-    lv = {i: str(r.get(f'L{i}') or '').strip() for i in (1, 2, 3)}
-    lv = {i: v for i, v in lv.items() if v}
-    return {'kind': r.get('kind') or leader_terms.POST, 'title': r.get('title') or '', 'start': r.get('start') or '',
-            'end': r.get('end') or '', 'note': r.get('note') or '', 'org_levels': lv,
-            'org': lv[max(lv)] if lv else '', 'layer': max(lv) if lv else 0}
+_TERM_POST_FIELDS = [('title', '직책명', []), ('pk', '보직구분', leader_codes.POST_KIND_OPTIONS),
+                     ('pd', '보직상세', leader_codes.POST_DETAIL_OPTIONS),
+                     ('L1', 'Platform', []), ('L2', '그룹', []), ('L3', '과제/파트', [])]
+_TERM_TITLE_FIELDS = [('title', '직책구분', leader_codes.TITLE_OPTIONS)]
+_SHOW, _HIDE = {}, {'display': 'none'}
 
 
-@callback(Output('le-terms-table', 'data', allow_duplicate=True), Output('le-terms-msg', 'children', allow_duplicate=True),
-          Output('ld-refresh', 'data', allow_duplicate=True),
-          Input('le-terms-table', 'data_timestamp'), Input('le-add-post', 'n_clicks'), Input('le-add-title', 'n_clicks'),
-          State('le-terms-table', 'data'), State('le-terms-table', 'data_previous'), State('le-key', 'data'),
+def _term_by_id(pid, term_id) -> dict | None:
+    return next((t for t in leader_terms.terms_of(int(pid)) if t['id'] == term_id), None)
+
+
+def _term_values(t: dict) -> dict:
+    """이력 하나 → 위 입력 칸 값 (보직구분·보직상세는 지금 보이는 값)."""
+    post = t['kind'] == leader_terms.POST
+    lv = t['org_levels'] if post else {}
+    return {'title': t['title'] or '', 'pk': leader_terms.post_kind(t) if post else '',
+            'pd': leader_terms.post_detail(t) if post else '', 'L1': lv.get(1, ''), 'L2': lv.get(2, ''),
+            'L3': lv.get(3, ''), 'start': t['start'] or '', 'end': t['end'] or '', 'note': t['note'] or ''}
+
+
+def _term_input(c: str, label: str, v: str, opts: list[str], md: int = 4, kind: str = 'text', hint: str = ''):
+    fid = {'type': 'lt-f', 'col': c}
+    ctl = dbc.Input(id=fid, size='sm', value=v or '', type=kind, autoComplete='off', placeholder=hint,
+                    **({'list': f'lt-dl-{c}'} if opts else {}))
+    if opts:  # ▾ — 코드 목록을 늘 보이게 (목록에 없는 말도 적을 수 있다)
+        ctl = dbc.InputGroup([ctl, dbc.DropdownMenu(
+            [dbc.DropdownMenuItem(x, id={'type': 'lt-o', 'col': c, 'v': k}) for k, x in enumerate(opts)],
+            label='', size='sm', color='secondary', align_end=True, direction='down',
+            toggle_class_name='border', toggle_style={'background': 'var(--bs-body-bg)', 'color': 'inherit'},
+            class_name='le-opts')], size='sm')
+    return dbc.Col([dbc.Label(label, className='small mb-0'), ctl,
+                    html.Datalist([html.Option(value=x) for x in opts], id=f'lt-dl-{c}') if opts else None],
+                   md=md, className='mb-2')
+
+
+def _term_form(t: dict):
+    """위쪽에 여는 이력 하나 고치기 칸 → (머리말, 입력 칸)."""
+    post = t['kind'] == leader_terms.POST
+    v = _term_values(t)
+    src = ('People in SAIT 에서 불러옴' + (' (고침 — 다시 불러와도 그대로)' if t['edited'] else ' — 고치면 다시 불러와도 그대로'))\
+        if t['source'] == 'sait' else '직접 넣음'
+    fields = _TERM_POST_FIELDS if post else _TERM_TITLE_FIELDS
+    head = [html.Span(f"{t['kind']} 이력 고치기", className='fw-semibold me-2'),
+            html.Span(f"{v['start'] or '?'} ~ {v['end'] or '지금'} · {src}", className='small text-muted')]
+    body = dbc.Row([_term_input(c, lab, v[c], opts, md=4 if post else 6,
+                                hint='코드나 이름 (비우면 직책명으로)' if c in ('pk', 'pd') else
+                                ('코드나 이름 — DE·R.Master 등' if not post else ''))
+                    for c, lab, opts in fields]
+                   + [_term_input('start', '시작일', v['start'], [], md=3, kind='date'),
+                      _term_input('end', '종료일 (비우면 지금도 맡음)', v['end'], [], md=3, kind='date'),
+                      _term_input('note', '메모', v['note'], [], md=6)], className='g-2')
+    return head, body
+
+
+@callback(Output({'type': 'lt-f', 'col': MATCH}, 'value'), Input({'type': 'lt-o', 'col': MATCH, 'v': ALL}, 'n_clicks'),
+          State({'type': 'lt-o', 'col': MATCH, 'v': ALL}, 'children'), prevent_initial_call=True)
+def pick_term_option(clicks, labels):
+    return pick_option(clicks, labels)
+
+
+@callback(Output('le-post-table', 'data', allow_duplicate=True), Output('le-title-table', 'data', allow_duplicate=True),
+          Output('le-terms-msg', 'children', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Output('lt-head', 'children'), Output('lt-fields', 'children'), Output('lt-msg', 'children'),
+          Output('le-term-form', 'style', allow_duplicate=True),
+          Output('le-person', 'style', allow_duplicate=True), Output('le-term-id', 'data'), Output('lt-orig', 'data'),
+          Input('le-post-table', 'active_cell'), Input('le-title-table', 'active_cell'),
+          Input('le-add-post', 'n_clicks'), Input('le-add-title', 'n_clicks'),
+          Input('lt-save', 'n_clicks'), Input('lt-delete', 'n_clicks'), Input('lt-back', 'n_clicks'),
+          State('le-post-table', 'data'), State('le-title-table', 'data'),
+          State({'type': 'lt-f', 'col': ALL}, 'value'), State({'type': 'lt-f', 'col': ALL}, 'id'),
+          State('le-term-id', 'data'), State('lt-orig', 'data'), State('le-key', 'data'),
           State('ld-date', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
-def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
-    """✎ 창의 기간 표 — 고치면 바로 저장, 줄을 지우면 그 기간을 지운다, 보직·직책 더하기는 이 기준일부터."""
+def edit_terms(pcell, tcell, _ap, _at, _s, _d, _b, post_rows, title_rows, values, ids, term_id, orig, pid, day, r):
+    """✎ 창의 보직·직책 이력 — 줄을 누르면 위에서 그 이력을 열고 '이력 저장'·'이력 지우기'. 더하기는 이 기준일부터
+    새 이력을 만들고 바로 연다."""
     nu = no_update
+    out = [nu] * 11
     if pid is None or not str(pid).isdigit():
-        return nu, nu, nu
+        return out
     trig = ctx.triggered_id
+    if trig not in ('le-post-table', 'le-title-table') and not (ctx.triggered and ctx.triggered[0]['value']):
+        return out
     d = day or date.today().isoformat()
-    msg, err = '', ''
+    msg, err, refresh, opened = '', '', False, None
     try:
-        if trig in ('le-add-post', 'le-add-title'):
-            if not (ctx.triggered and ctx.triggered[0]['value']):
-                return nu, nu, nu
+        if trig in ('le-post-table', 'le-title-table'):
+            cell, rows = (pcell, post_rows) if trig == 'le-post-table' else (tcell, title_rows)
+            if not cell:
+                return out
+            rid = cell.get('row_id')
+            row = next((x for x in rows or [] if x['id'] == rid), None) if rid is not None else \
+                ((rows or [])[cell['row']] if cell.get('row', -1) < len(rows or []) else None)
+            opened = _term_by_id(pid, row['id']) if row else None
+            if opened is None:
+                return out
+        elif trig in ('le-add-post', 'le-add-title'):
             if trig == 'le-add-post':
                 base = leader_terms.roster_row(int(pid), d) or leaders.status_row(int(pid)) or {}
                 lv = {i: base.get(c, '') for i, c in enumerate(leader_terms.ORG_COLS, start=1) if base.get(c)}
-                leader_terms.add_term(int(pid), leader_terms.POST, '', d, '', org_levels=lv, layer=max(lv) if lv else 0)
-                msg = f'{d}부터 보직을 더했습니다 — 조직·직책명을 고치세요.'
+                t = leader_terms.add_term(int(pid), leader_terms.POST, '', d, '', org_levels=lv,
+                                          layer=max(lv) if lv else 0)
+                msg = f'{d}부터 보직을 더했습니다 — 위에서 직책명·조직을 고치세요.'
             else:
-                leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.RMASTER, d, '')
-                msg = f'{d}부터 직책({leader_codes.RMASTER})을 더했습니다 — 다른 직책이면 고치세요.'
+                t = leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.RMASTER, d, '')
+                msg = f'{d}부터 직책({leader_codes.RMASTER})을 더했습니다 — 다른 직책이면 위에서 고치세요.'
+            opened, refresh = _term_by_id(pid, t['id']), True
+        elif trig == 'lt-back':
+            return [nu, nu, '', nu, [], [], '', _HIDE, _SHOW, None, None]
+        elif term_id is not None and trig == 'lt-delete':
+            leader_terms.delete_term(int(term_id))
+            msg, refresh = '이력을 지웠습니다.', True
+            if not leader_terms.terms_of(int(pid)):  # 기간이 하나도 없으면 지난 리더로 (다시 생기지 않게)
+                leaders.remove_from_roster([int(pid)])
+                msg = '이력을 지웠습니다 — 남은 기간이 없어 명단에서 뺐습니다.'
+        elif term_id is not None and trig == 'lt-save':
+            t = _term_by_id(pid, int(term_id))
+            if t is None:
+                raise ValueError('그 이력을 찾지 못했습니다 — 창을 다시 여세요.')
+            new = {i['col']: str(v or '').strip() for i, v in zip(ids or [], values or [])}
+            old = orig or _term_values(t)
+            lv = {i: new.get(f'L{i}', '') for i in (1, 2, 3) if new.get(f'L{i}')}
+            fields = {'title': new.get('title', ''), 'start': new.get('start', ''), 'end': new.get('end', ''),
+                      'note': new.get('note', '')}
+            if t['kind'] == leader_terms.POST:
+                fields.update(org_levels=lv, org=lv[max(lv)] if lv else '', layer=max(lv) if lv else 0)
+            if t['kind'] == leader_terms.TITLE and not fields['title']:
+                raise ValueError('직책구분을 적으세요 (예: 3 또는 R.Master).')
+            if any(str(new.get(k, '')) != str(old.get(k, '')) for k in new if k not in ('pk', 'pd')):
+                leader_terms.update_term(t['id'], **fields)
+            for k, col in (('pk', '보직구분'), ('pd', '보직상세')):
+                if k in new and new[k] != str(old.get(k, '')):
+                    leader_terms.set_post_code(t['id'], col, new[k])
+            msg, refresh, opened = '이력을 저장했습니다.', True, _term_by_id(pid, t['id'])
         else:
-            if prev is None:
-                return nu, nu, nu
-            now = {x['id']: x for x in rows or []}
-            for old in prev:
-                if old['id'] not in now:
-                    leader_terms.delete_term(old['id'])
-                    msg = '기간을 지웠습니다.'
-                    if not leader_terms.terms_of(int(pid)):  # 기간이 하나도 없으면 지난 리더로 (다시 생기지 않게)
-                        leaders.remove_from_roster([int(pid)])
-                        msg = '기간을 지웠습니다 — 남은 기간이 없어 명단에서 뺐습니다.'
-                    continue
-                new = now[old['id']]
-                if any(str(new.get(k) or '') != str(old.get(k) or '') for k in new if k not in ('src', 'covers')):
-                    if any(str(new.get(k) or '') != str(old.get(k) or '') for k in new
-                           if k not in ('src', 'covers', 'pk', 'pd')):
-                        leader_terms.update_term(old['id'], **_term_fields(new))
-                    for k, col in (('pk', '보직구분'), ('pd', '보직상세')):
-                        if str(new.get(k) or '') != str(old.get(k) or ''):
-                            leader_terms.set_post_code(old['id'], col, new.get(k) or '')
-                    msg = '저장했습니다.'
+            return out
     except ValueError as e:
         err = str(e)
-    out = _term_rows(pid, day)
+    posts, titles = _term_rows(pid, day)
     text = html.Span(err, className='text-danger') if err else html.Span(msg, className='text-success')
-    return out, text, ((r or 0) + 1 if msg else nu)
+    if err:  # 열어 둔 칸은 그대로 — 고친 값을 잃지 않게
+        return [posts, titles, '', nu, nu, nu, text, nu, nu, nu, nu]
+    if opened is None:  # 지웠다 — 사람 칸으로
+        return [posts, titles, text, (r or 0) + 1 if refresh else nu, [], [], '', _HIDE, _SHOW, None, None]
+    head, body = _term_form(opened)
+    return [posts, titles, '', (r or 0) + 1 if refresh else nu, head, body, text, _SHOW, _HIDE,
+            opened['id'], _term_values(opened)]
+
+
+@callback(Output('le-post-table', 'active_cell'), Output('le-title-table', 'active_cell'),
+          Input('lt-back', 'n_clicks'), Input('lt-delete', 'n_clicks'), Input('le-key', 'data'),
+          prevent_initial_call=True)
+def clear_term_pick(*_):
+    """돌아가기·지우기·다른 줄 열기 — 고른 이력 칸을 풀어 같은 줄을 다시 누를 수 있게."""
+    return None, None
 
 
 @callback(Output('le-modal', 'is_open', allow_duplicate=True), Output('le-error', 'children'),
@@ -742,9 +860,10 @@ def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
           Output('ld-refresh', 'data', allow_duplicate=True),
           Input('le-save', 'n_clicks'), Input('le-cancel', 'n_clicks'),
           State({'type': 'le-f', 'col': ALL}, 'value'), State({'type': 'le-f', 'col': ALL}, 'id'),
-          State('le-key', 'data'), State('ld-table', 'data'), State('ld-date', 'value'), State('ld-refresh', 'data'),
-          prevent_initial_call=True)
-def save_row_editor(_s, _c, values, ids, key, rows, day, r):
+          State('le-key', 'data'), State('le-orig', 'data'), State('ld-table', 'data'), State('ld-date', 'value'),
+          State('ld-refresh', 'data'), prevent_initial_call=True)
+def save_row_editor(_s, _c, values, ids, key, orig, rows, day, r):
+    """위쪽 칸 저장 — 창을 열 때의 값과 다른 칸만 (아래 이력에서 고친 뒤 바뀐 명단 값을 옛 값으로 덮지 않게)."""
     nu = no_update
     if not (ctx.triggered and ctx.triggered[0]['value']):
         return (nu,) * 5
@@ -756,7 +875,7 @@ def save_row_editor(_s, _c, values, ids, key, rows, day, r):
     changes = {}
     for i, v in zip(ids or [], values or []):
         c, v = i['col'], str(v or '').strip()
-        if v != str(row.get(c) or '').strip():
+        if v != str((orig or {}).get(c, row.get(c)) or '').strip():
             changes[c] = v
     if not changes:
         return False, '', False, nu, nu
