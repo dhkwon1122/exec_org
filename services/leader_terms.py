@@ -364,6 +364,9 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
             row[c] = ''
     if posts and posts[0]['source'] == 'sait' and posts[0]['edited']:
         edited.add('보직 수행시작일')
+    if row['보직구분'] == NO_POST:  # 보직이 없으면(해제 포함) 부서원 수를 보이지 않는다
+        row['부서원 수'] = ''
+        edited.discard('부서원 수')
     return {**row, 'id': p.id, 'role': p.role or '', 'former': False, 'edited': sorted(edited),
             '_order': _org_order(p, posts),
             '_terms': [t['id'] for t in posts + titles]}

@@ -262,3 +262,20 @@ def test_clearing_a_cell_saves_blank(env):
     assert lt.roster_row(pid)['과제명'] == '새 과제' and lt.roster_row(pid)['구분'] == ''
     lt.set_cell('', pid, 'Platform', '')
     assert lt.roster_row(pid)['Platform'] == r['Platform']
+
+
+def test_no_post_hides_member_count(env):
+    """보직구분이 9. 일반(보직 없음·해제)이면 부서원 수를 보이지 않는다 — 보직이 있으면 그대로."""
+    leader_sync.sync_leaders()
+    r = next(x for x in lt.roster() if x['부서원 수'] and x['보직구분'] != lt.NO_POST)
+    pid, count = r['id'], r['부서원 수']
+    assert all(x['부서원 수'] == '' for x in lt.roster() if x['보직구분'] == lt.NO_POST)
+    lt.add_term(pid, lt.TITLE, 'R.Master', '2020-01-01', '')  # 보직이 끝나도 직책으로 명단에 남는다
+    for t in lt.terms_of(pid):
+        if t['kind'] == lt.POST:
+            lt.delete_term(t['id'])
+    row = lt.roster_row(pid)
+    assert row['보직구분'] == lt.NO_POST and row['부서원 수'] == ''
+    assert next(x for x in leaders.list_status() if x['id'] == pid)['부서원 수'] == ''
+    lt.set_cell('', pid, '보직구분', '3')  # 다시 보직 — 부서원 수가 보인다
+    assert lt.roster_row(pid)['부서원 수'] == count
