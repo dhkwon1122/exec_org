@@ -325,8 +325,9 @@ def _is_today(day: str | None) -> bool:
 
 
 _LOCKED = tuple(leader_terms.TERM_COMPUTED)  # 기간으로 계산하는 칸 (수행기간)
-# ✎ 창 위쪽에서 빼는 칸 — 보직·직책 기간으로 정해져 아래 기간 표에서만 고친다 (두 곳에서 고치면 서로 덮어씀)
-_FROM_TERMS = _LOCKED + leader_terms.ORG_COLS + leader_terms.CODE_COLS + leader_terms.TERM_DATE_COLS
+# ✎ 창 위쪽에서 빼는 칸 — 보직·직책 기간으로 정해져 아래 이력에서만 고친다. 조직 칸(Platform·그룹·과제/파트명)은
+# 위에서도 그 기준일 값으로 고칠 수 있다 (비우면 보직의 조직으로)
+_FROM_TERMS = _LOCKED + leader_terms.CODE_COLS + leader_terms.TERM_DATE_COLS
 
 
 def _columns(live: bool, cols: list[str]) -> list[dict]:
@@ -676,7 +677,8 @@ def open_row_editor(cell, view, rows, columns, day):
     when = '오늘 기준' if live else f'{day} 기준'
     hint = (f'{when} 명단의 이 줄을 고칩니다. 아래 칸은 \'저장\'을 눌러야 저장되고 바뀐 칸만 저장합니다 — '
             '과제구분·과제명 등은 그날 걸친 기간에, 사번·성명·CL·Knox ID·부서명은 사람에게. '
-            '조직·보직구분·보직상세·직책구분·수행시작일은 맨 아래 보직·직책 이력에서 고칩니다 (바로 저장).')
+            'Platform·그룹·과제/파트명은 비우면 보직의 조직으로 돌아갑니다. 보직구분·보직상세·직책구분·수행시작일은 '
+            '맨 아래 보직·직책 이력을 눌러 고칩니다.')
     posts, titles = _term_rows(row['id'], day)
     orig = {c: str(row.get(c) or '').strip() for c in cols}
     return (True, f"{row.get('성명') or ''} 고치기", hint, body, row['id'], False, None, posts, titles, '', orig,
