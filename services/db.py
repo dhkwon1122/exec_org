@@ -379,6 +379,16 @@ class LeaderTerm(Base):
     updated_at = Column(DateTime, default=_now, onupdate=_now)
 
 
+class LeaderOrgOrder(Base):
+    """조직 건제 순 열쇠 — People in SAIT 팀/리더 참조의 지금 조직코드(dep_code)로, 불러올 때마다 통째로 바꾼다
+    (Researcher-board 가 저장할 때마다 조직코드를 1~N 으로 다시 매기므로 기간에 열쇠를 남겨 두지 않고 그릴 때 찾는다).
+    key: 'dep:<dep_id>' · 'name:<조직 이름>' · 'sid:<사번>'(그 사람 소속 조직), order: JSON [숫자, 조직코드, 깊이, 이름]."""
+    __tablename__ = 'leader_org_order'
+
+    key = Column(String(250), primary_key=True)
+    order = Column(Text, default='')
+
+
 class HistoryTask(Base):
     """한 이력이 여러 업무에 걸칠 때 — 이력의 업무(history.task_id) 말고 함께 걸친 다른 업무들.
     걸친 업무마다 그 업무의 이력 목록에 같이 보인다."""

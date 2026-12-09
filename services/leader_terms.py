@@ -360,10 +360,22 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
                 edited.add(c)
     if posts and posts[0]['source'] == 'sait' and posts[0]['edited']:
         edited.add('보직 수행시작일')
-    order = next((t['values'].get('_order') for t in posts if t['values'].get('_order')), None)
     return {**row, 'id': p.id, 'role': p.role or '', 'former': False, 'edited': sorted(edited),
-            '_order': _loads(order, []) or _loads(p.leader_info).get('_order') or [],
+            '_order': _org_order(p, posts),
             '_terms': [t['id'] for t in posts + titles]}
+
+
+def _org_order(p: Person, posts: list[dict]) -> list:
+    """조직 건제 순 열쇠 — 맨 앞 보직의 조직(조직 id → 이름), 보직이 없거나 못 찾으면 그 사람 소속 조직(사번).
+    마지막으로 불러온 조직코드로 찾는다 (leaders.org_order) — 불러온 적이 없으면 예전에 남긴 열쇠."""
+    stale = next((t['values'].get('_order') for t in posts if t['values'].get('_order')), None) \
+        or _loads(p.leader_info).get('_order') or []
+    for t in posts[:1]:
+        name = t['org'] or (t['org_levels'][max(t['org_levels'])] if t['org_levels'] else '')
+        key = leaders.org_order(dep_id=t['dep_id'], org=name, fallback=stale)
+        if key:
+            return key
+    return leaders.org_order(sid=p.source_id or '', fallback=stale)
 
 
 def roster(day: str | None = None, query: str = '', include_former: bool = False) -> list[dict]:

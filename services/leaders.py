@@ -249,6 +249,46 @@ def _status_of(p: Person) -> tuple[dict, set]:
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
 
 
+_ORDER_CACHE: dict = {}
+
+
+def _list(raw) -> list:
+    try:
+        v = json.loads(raw or '[]')
+    except ValueError:
+        return []
+    return v if isinstance(v, list) else []
+
+
+
+def org_order_map() -> dict[str, list]:
+    """조직 건제 순 열쇠 (마지막으로 불러온 People in SAIT 조직코드) — 'dep:'·'name:'·'sid:' → 열쇠.
+    DB 마다 한 번 읽어 두고, 불러오면(clear_org_order) 다시 읽는다."""
+    from services.db import LeaderOrgOrder
+    key = id(db.engine)
+    if key not in _ORDER_CACHE:
+        with db.SessionLocal() as s:
+            _ORDER_CACHE.clear()
+            _ORDER_CACHE[key] = {r.key: _list(r.order) for r in s.scalars(select(LeaderOrgOrder))}
+    return _ORDER_CACHE[key]
+
+
+def clear_org_order() -> None:
+    _ORDER_CACHE.clear()
+
+
+def org_order(dep_id: str = '', org: str = '', sid: str = '', fallback=None) -> list:
+    """조직 건제 순 열쇠 — 맡은 조직(dep_id → 조직 이름), 없으면 그 사람 소속 조직(사번). 불러온 적이 없으면 fallback
+    (예전에 남긴 열쇠)."""
+    m = org_order_map()
+    if not m:
+        return fallback or []
+    for k in (f'dep:{dep_id}' if dep_id else '', f'name:{org}' if org else '', f'sid:{sid}' if sid else ''):
+        if k and m.get(k):
+            return m[k]
+    return []
+
+
 def sort_key(r: dict) -> tuple:
     """명단 정렬 — 조직 건제 순(People in SAIT 팀/리더 참조의 조직코드 오름차순 — 보직이면 맡은 조직, 아니면 소속 조직;
     조직을 모르는 임원은 맨 위, 그 밖은 맨 아래), 한 조직 안에서는 보직상세 순(10 원장 … 61 PM(비공식), 보직 없으면 뒤)
@@ -287,7 +327,8 @@ def list_status(query: str = '', include_former: bool = False, raw: bool = False
                              for w in words):
             continue
         out.append({**row, 'id': p.id, 'role': p.role or '', 'former': former, 'edited': sorted(edited),
-                    '_order': _loads(p.leader_info).get('_order') or []})
+                    '_order': (today[p.id]['_order'] if p.id in today else
+                               org_order(sid=p.source_id or '', fallback=_loads(p.leader_info).get('_order')))})
 
     out = sorted(out, key=sort_key)
     pos = {pid: i for i, pid in enumerate(live_order())}

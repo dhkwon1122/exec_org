@@ -778,7 +778,7 @@ def can_delete(ids):
 
 @callback(Output('ld-table', 'data', allow_duplicate=True), Output('ld-table', 'selected_rows', allow_duplicate=True),
           Output('ld-table', 'selected_row_ids', allow_duplicate=True), Output('ld-saved', 'children', allow_duplicate=True),
-          Output('ld-info-refresh', 'data', allow_duplicate=True),
+          Output('ld-info-refresh', 'data', allow_duplicate=True), Output('ld-table', 'sort_by', allow_duplicate=True),
           Input('ld-up', 'n_clicks'), Input('ld-down', 'n_clicks'), Input('ld-order-reset', 'n_clicks'),
           State('ld-table', 'selected_row_ids'), State('ld-date', 'value'), State('ld-q', 'value'),
           State('ld-former', 'value'), State('ld-info-refresh', 'data'), prevent_initial_call=True)
@@ -787,18 +787,18 @@ def move_rows(_u, _d, _r, ids, day, q, former, n):
     nu = no_update
     trig = ctx.triggered_id
     if not (ctx.triggered and ctx.triggered[0]['value']):
-        return (nu,) * 5
-    if trig == 'ld-order-reset':
+        return (nu,) * 6
+    if trig == 'ld-order-reset':  # 머리글을 눌러 정렬해 둔 것도 풀어야 편제 순이 보인다
         leaders.reset_order()
         data, *_ = _render(q, former, day)
-        return data, [], [], '명단 순서를 조직 편제 순으로 되돌렸습니다.', nu
+        return data, [], [], '명단 순서를 조직 편제 순으로 되돌렸습니다.', nu, []
     if not ids:
-        return (nu,) * 5
+        return (nu,) * 6
     leaders.move(ids, trig == 'ld-up', day=day)  # 순서는 기준일과 상관없이 하나
     data, *_ = _render(q, former, day)
     picked = {str(i) for i in ids}
     rows = [i for i, r in enumerate(data) if str(r['id']) in picked]
-    return data, rows, ids, nu, nu
+    return data, rows, ids, nu, nu, []
 
 
 @callback(Output('ld-up-data', 'data'), Output('ld-up-preview', 'children'), Output('ld-up-actions', 'style'),
