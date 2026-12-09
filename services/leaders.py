@@ -13,14 +13,16 @@ from sqlalchemy import select
 
 from services import db, profile, store
 from services.db import Person, PersonLeadership
+from services.leader_codes import EXEC, GENERAL, NO_POST, detail_rank, norm_title, rank
 from services.leader_sync import LEADERSHIP_DIMS
 
 OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (동료+상사+부서원 평균)
 # 리더급 현황 칸 — 불러온 값(Person.leader_info, services/leader_sync.py)에 화면에서 고친 값(leader_manual)을 덮는다
 STATUS_COLUMNS = ['사원번호', 'Platform', '그룹', '부서명', '과제/파트명', '성명', 'CL', 'Knox ID', '구분', '직책구분',
-                  '보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', '과제구분', '과제명', '보직 수행시작일', '보직 수행기간',
+                  '보직구분', '보직상세', '과제구분', '과제명', '보직 수행시작일', '보직 수행기간',
                   '부서원 수', '직책 수행시작일', '직책 수행기간']
-KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', 'DE', '보직장', '일반'])}
+# 예전 칸(보직장 O·장 표시 O) → 보직구분·보직상세로 바뀜 — 저장해 둔 칸 목록에 있으면 바꿔 보여 준다
+OLD_POST_COLUMNS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
 # 계산하는 칸 — 고칠 수 없다 (보직 수행시작일을 고치면 따라 바뀐다)
@@ -103,9 +105,17 @@ def _write_cfg(cfg: dict) -> None:
 
 
 def live_columns() -> list[str]:
-    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부)."""
+    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부). 예전 보직장·장 표시 칸은 보직구분·보직상세로."""
     cols = _read_cfg().get('columns')
-    return clean_columns(cols) if isinstance(cols, list) and cols else list(STATUS_COLUMNS)
+    if not (isinstance(cols, list) and cols):
+        return list(STATUS_COLUMNS)
+    out = []
+    for c in cols:
+        if c in OLD_POST_COLUMNS:
+            out += [x for x in ('보직구분', '보직상세') if x not in cols]
+        else:
+            out.append(c)
+    return clean_columns(out)
 
 
 def set_live_columns(cols) -> list[str]:
@@ -222,7 +232,7 @@ def _status_of(p: Person) -> tuple[dict, set]:
     """→ (현황 칸 값, 화면에서 고친 칸 이름)."""
     info, manual = _loads(p.leader_info), _loads(p.leader_manual)
     base = {'사원번호': p.source_id or '', '성명': p.name, 'CL': p.position or '', '부서명': p.org or '',
-            '직책구분': '임원/Master' if p.role != 'leader' else '일반'}
+            '직책구분': EXEC if p.role != 'leader' else GENERAL, '보직구분': NO_POST}
     def pick(c):
         if c in manual and c not in COMPUTED:  # 고친 값이 앞선다 — People in SAIT 에서 읽는 칸도
             return manual[c]
@@ -232,16 +242,27 @@ def _status_of(p: Person) -> tuple[dict, set]:
         if c not in STATUS_COLUMNS and c not in _META and not c.startswith('_'):
             row[c] = str(v or '')
     if p.role != 'leader' and p.exec_manual and '직책구분' not in manual:  # 직접 임원으로 올림 — 원천은 아직 리더
-        row['직책구분'] = '임원/Master'
+        row['직책구분'] = EXEC
+    row['직책구분'] = norm_title(row['직책구분']) or GENERAL
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
 
 
+def sort_key(r: dict) -> tuple:
+    """명단 정렬 — 조직 건제 순(People in SAIT 팀/리더 참조의 조직코드 오름차순 — 보직이면 맡은 조직, 아니면 소속 조직;
+    조직을 모르는 임원은 맨 위, 그 밖은 맨 아래), 한 조직 안에서는 보직상세 순(10 원장 … 61 PM(비공식), 보직 없으면 뒤)
+    → 직책구분 → 성명."""
+    order = r.get('_order') or []
+    group = 0 if order else (-1 if r.get('직책구분') == EXEC else 1)
+    return (r.get('former', False), group, order, detail_rank(r.get('보직상세'), r.get('보직구분')),
+            rank(r.get('직책구분'), 2.5), r.get('성명', ''))
+
+
 def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:
     """리더급 현황 — 리더 + 지금 임원. 행마다 STATUS_COLUMNS 칸과 id·role·former·edited(고친 칸).
     오늘 맡은 보직·직책 기간이 있는 사람은 그 기간으로 계산한 칸(leader_terms.roster_row)으로 — raw 면 사람에게 붙은 값만.
-    조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직장 먼저 → 직책구분 → 성명.
+    조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직상세 → 직책구분 → 성명 (sort_key).
     조직을 모르는 임원은 맨 위, 그 밖의 사람은 맨 아래."""
     words = [w.lower() for w in store.search_terms(query or '')]
     with db.SessionLocal() as s:
@@ -268,11 +289,7 @@ def list_status(query: str = '', include_former: bool = False, raw: bool = False
         out.append({**row, 'id': p.id, 'role': p.role or '', 'former': former, 'edited': sorted(edited),
                     '_order': _loads(p.leader_info).get('_order') or []})
 
-    def key(r):
-        order = r['_order']
-        group = 0 if order else (-1 if r['직책구분'] == '임원/Master' else 1)
-        return (r['former'], group, order, r['보직장'] != 'O', KIND_ORDER.get(r['직책구분'], 9), r['성명'])
-    out = sorted(out, key=key)
+    out = sorted(out, key=sort_key)
     pos = {pid: i for i, pid in enumerate(live_order())}
     if pos:  # 사람이 정한 순서가 있으면 그대로, 그 뒤에 새로 들어온 사람(편제 순)
         out = sorted(out, key=lambda r: (r['former'], r['id'] not in pos, pos.get(r['id'], 0)))

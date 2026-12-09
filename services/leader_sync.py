@@ -9,8 +9,8 @@
 현황 칸
 - Platform·그룹·과제/파트명 = 조직 1·2·3단계 이름 (보직장은 맡은 조직, 아니면 자기 소속 org_code 의 조직 — upper_dep_id 로
   올라가며), 구분 = 그 조직의 구분(work_type), 부서명·CL·Knox ID = researchers
-- 직책구분 = 임원/Master(EXEC_ORG_POSITIONS) → R.Master → 보직장 → 일반 순으로 처음 맞는 것
-- 보직장·플랫폼장/팀장·그룹장/PL·PM/파트장 = 'O' (맡은 조직의 단계 1·2·3)
+- 직책구분 = 1. 임원/Master(EXEC_ORG_POSITIONS) → 2. DE/R.Master → 3. 일반 순으로 처음 맞는 것
+- 보직구분·보직상세 = 맡은 조직의 직책명(assignment_name)과 단계로 (services/leader_codes.py)
 - 과제명 = 지금 투입 중인 과제(tasks — 시작일 ≤ 오늘 ≤ 해제일, 투입률 높은 순)
 - 보직 수행시작일 = 맡은 조직의 스냅샷 이력에서 지금까지 이어서 직책자였던 첫 날짜
 - 과제구분 등 불러올 수 없는 칸은 화면에서 고친다 (leader_manual — 불러오기를 다시 해도 유지)
@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 
-from services import db, people_sync, profile
+from services import db, leader_codes, people_sync, profile
 from services.db import LeaderExclusion, Person, PersonLeadership
 from services.people_sync import (HR_FIELDS, SyncError, _canonical_positions, _chunks, _cols, _existing_keys,
                                   _fetch_careers, _fetch_education, _people_db, _rows, _s, _table, _ym, save_careers)
@@ -38,7 +38,6 @@ LEADERSHIP_DIMS = ['미래통찰', '성과창출', '몰입촉진', '인재육성
 EVAL_KINDS = {'salary_grade': '연봉등급', 'first_half_grade': '상반기업적', 'second_half_grade': '하반기업적'}
 _EVAL_COL = re.compile(r'^(\d{4})_(salary_grade|first_half_grade|second_half_grade)$')
 _LEVELS = ('dep_1st_name', 'dep_2nd_name', 'dep_3rd_name')
-LAYER_HEADS = {1: '플랫폼장/팀장', 2: '그룹장/PL', 3: 'PM/파트장'}
 # 팀/리더 참조의 직책명으로 어느 칸인지 — 조직 단계보다 먼저 본다 (PL·PM 은 과제 단계 조직에 붙기도 하고,
 # PM 은 직무프로필 '(M)'으로 채워진다 — Researcher-board pipeline/team_refer_intake.py). 앞 규칙이 우선
 _TITLE_HEADS = [(re.compile(r'(?<![A-Za-z])PM(?![A-Za-z])|파트장', re.I), 3),
@@ -52,10 +51,11 @@ def head_layer(assignment: str, layer: int) -> int:
         if rx.search(assignment or ''):
             return n
     return layer
-KINDS = ('임원/Master', 'R.Master', '보직장', '일반')  # 직책구분 (앞이 우선) — DE 는 직접 지정(services/leader_terms.py)
+# 직책구분 (앞이 우선): 임원 직급 → 1. 임원/Master, R.Master 직급 → 2. DE/R.Master, 그 밖(보직장 포함) → 3. 일반
+KINDS = (leader_codes.EXEC, leader_codes.DE_RMASTER, leader_codes.GENERAL, leader_codes.GENERAL)
 
 __all__ = ['SyncError', 'is_available', 'fetch_leaders', 'sync_leaders', 'LEADERSHIP_DIMS', 'EVAL_KINDS',
-           'LAYER_HEADS', 'KINDS', 'rmaster_positions']
+           'KINDS', 'rmaster_positions']
 
 
 def is_available() -> bool:
@@ -283,13 +283,16 @@ def _status(sid: str, r: dict, orgs: _Orgs, deps: list[str], kind: str, task: st
     home = deps[0] if deps else own
     lv = orgs.levels(home) if home else {}
     own_lv = orgs.levels(own) if own else lv
-    layers = {head_layer(_s(orgs.nodes[d].get('assignment_name')), orgs.layer(d)) for d in deps}
+    details = sorted((leader_codes.detail_from(_s(orgs.nodes[d].get('assignment_name')), orgs.layer(d)), orgs.layer(d))
+                     for d in deps)
+    details.sort(key=lambda x: leader_codes.rank(leader_codes.kind_from(*x), 8))  # 큰 보직 먼저
     node = orgs.nodes.get(home, {})
     return {
         '사원번호': sid, 'Platform': own_lv.get(1, ''), '그룹': own_lv.get(2, ''), '부서명': _s(r.get('department')),
         '과제/파트명': lv.get(3, ''), '성명': _s(r.get('name')), 'CL': _s(r.get('position')),
         'Knox ID': _s(r.get('knox_id')), '구분': _s(node.get('work_type')), '직책구분': kind,
-        '보직장': 'O' if deps else '', **{h: 'O' if n in layers else '' for n, h in LAYER_HEADS.items()},
+        '보직구분': leader_codes.kind_from(*details[0]) if details else leader_codes.NO_POST,
+        '보직상세': details[0][0] if details else '',
         '과제명': task, '보직 수행시작일': min((orgs.since(d, sid) for d in deps if orgs.since(d, sid)), default=''),
         '부서원 수': str(orgs.headcount(deps, sid)) if deps else '',
         '_order': orgs.order(home) if home else [],  # 조직코드 순 (services/leaders.py list_status 정렬)
@@ -707,7 +710,7 @@ def _exec_runs(engine) -> list[dict]:
     for sid, run in out:
         (y0, m0), (y1, m1) = run[0], run[-1]
         nxt = date(y1 + (m1 == 12), m1 % 12 + 1, 1)
-        res.append({'sid': sid, 'name': names.get(sid, ''), 'title': '임원/Master', 'start': f'{y0:04d}-{m0:02d}-01',
+        res.append({'sid': sid, 'name': names.get(sid, ''), 'title': leader_codes.EXEC, 'start': f'{y0:04d}-{m0:02d}-01',
                     'end': '' if (y1, m1) >= latest else (nxt - timedelta(days=1)).isoformat()})
     return res
 
@@ -726,6 +729,8 @@ def sync_terms(engine=None) -> dict:
     if engine is None:
         with _people_db() as e:
             return sync_terms(e)
+    from services import leader_terms
+    leader_terms.migrate_titles()  # 예전 직책 이름 → 코드 값 (겹침을 같은 이름으로 견주게)
     orgs = _Orgs(engine)
     posts, titles = _post_runs(orgs), _exec_runs(engine)
     n_posts = n_titles = added = 0

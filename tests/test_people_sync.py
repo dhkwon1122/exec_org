@@ -368,7 +368,7 @@ def test_new_executive_from_leader_keeps_record_and_survives_sync(env):
     assert p['promoted'] and p['id'] == leader['id'] and p['role'] == '' and p['position'] == '상무'
     assert p['exec_manual'] and store.get_history(h['id'])['people'][0]['id'] == leader['id']
     assert [x['name'] for x in store.list_people() if x['name'] == '최연구'] == ['최연구']
-    assert next(r for r in leaders.list_status() if r['id'] == p['id'])['직책구분'] == '임원/Master'
+    assert next(r for r in leaders.list_status() if r['id'] == p['id'])['직책구분'] == '1. 임원/Master'
     # People in SAIT 임원 목록에는 아직 없음 → 퇴직 처리하지 않고, '빠진 임원'에도 넣지 않는다
     r = people_sync.sync_people()
     q = store.get_person(p['id'])

@@ -1,8 +1,10 @@
 """리더급 기간 — 보직(조직장)·직책(임원/Master·R.Master 등)을 맡은 기간으로 기준일 명단을 만든다.
 
 - 보직: 조직과 연동 — 맡은 조직(dep_id·이름·조직 경로 Platform/그룹/과제·파트)과 직책명(플랫폼장·그룹장·PL·PM·파트장…),
-  시작일~종료일. 기준일 표의 Platform·그룹·과제/파트명, 보직장·플랫폼장/팀장·그룹장/PL·PM/파트장 O, 보직 수행시작일·기간.
-- 직책: 임원/Master(People in SAIT 의 직급 CL 로) · R.Master · DE(직접 지정) — 직책구분, 직책 수행시작일·기간.
+  시작일~종료일. 기준일 표의 Platform·그룹·과제/파트명, 보직구분·보직상세(services/leader_codes.py — 직책명으로 정하고
+  고칠 수 있다), 보직 수행시작일·기간.
+- 직책: 1. 임원/Master(People in SAIT 의 직급 CL 로) · 2. DE/R.Master(직접 지정) — 직책구분, 직책 수행시작일·기간.
+  목록에 없는 말도 적은 그대로 (주관식).
 - 기준일 명단 = 그날(시작일 ≤ 기준일 ≤ 종료일) 걸친 보직이나 직책이 있는 사람.
 - 과제구분·과제명·구분·더한 칸처럼 손으로 넣는 칸은 기간마다(values) — 같은 사람도 보직이 바뀌면 값이 따로.
   기간에 값이 없으면 사람 칸(leader_manual → 불러온 leader_info)을 쓴다.
@@ -12,7 +14,6 @@ People in SAIT 이력으로 만든 기간(source='sait')은 불러올 때마다 
 직접 넣은 기간(source='manual')은 그대로 둔다 (services/leader_sync.py sync_terms).
 """
 import json
-import re
 import threading
 from datetime import date, timedelta
 
@@ -20,25 +21,17 @@ from sqlalchemy import select
 
 from services import db, leaders
 from services.db import LeaderTerm, Person
+from services.leader_codes import (DE_RMASTER, EXEC, GENERAL, NO_POST, detail_from, kind_from, norm_detail,
+                                   norm_kind, norm_title, rank)
 
 POST, TITLE = '보직', '직책'
 KINDS = (POST, TITLE)
-TITLE_ORDER = ['임원/Master', 'R.Master', 'DE']  # 직책구분 (앞이 우선)
-GENERAL = '일반'  # 직책 없이 명단에 남는 사람 — 직책은 임원/Master·R.Master·DE 뿐, 그 밖의 이름은 모두 '일반'
+TITLE_ORDER = [EXEC, DE_RMASTER]  # 직책구분 (앞이 우선) — 그 밖(주관식)은 그 뒤, 3. 일반은 맨 뒤
 TITLES = TITLE_ORDER + [GENERAL]
-_TITLE_ALIASES = {'임원master': '임원/Master', '임원': '임원/Master', 'rmaster': 'R.Master', 'de': 'DE'}
-
-
-def norm_title(v: str) -> str:
-    """직책 이름 → 임원/Master · R.Master · DE · 일반 (띄어쓰기·점·빗금·대소문자 무시, 그 밖은 '일반'). 빈 값은 그대로."""
-    v = str(v or '').strip()
-    if not v:
-        return ''
-    return _TITLE_ALIASES.get(re.sub(r'[\s./]', '', v).lower(), GENERAL)
-HEAD_COLS = {1: '플랫폼장/팀장', 2: '그룹장/PL', 3: 'PM/파트장'}
+CODE_COLS = ('직책구분', '보직구분', '보직상세')  # 기간으로 정하지만 표에서 고칠 수 있는 칸
 ORG_COLS = ('Platform', '그룹', '과제/파트명')  # 보직의 조직 경로 1·2·3단계
 PERSON_COLS = ('사원번호', '성명', 'CL', 'Knox ID', '부서명', '부서원 수')  # 사람마다 하나
-TERM_COMPUTED = ('직책구분', '보직장', *HEAD_COLS.values(), '보직 수행기간', '직책 수행기간')  # 기간으로 계산하는 칸
+TERM_COMPUTED = ('보직 수행기간', '직책 수행기간')  # 기간으로 계산하는 칸 (고칠 수 없다)
 TERM_DATE_COLS = ('보직 수행시작일', '직책 수행시작일')
 EXTRA_STATUS = ['직책 수행시작일', '직책 수행기간']  # 기간으로 생긴 칸 — 칸 고르기에서 보이게 할 수 있다
 
@@ -81,14 +74,21 @@ def covers(t: dict, day: str) -> bool:
     return (not t['start'] or t['start'] <= day) and (not t['end'] or t['end'] >= day)
 
 
-def head_col(t: dict) -> str:
-    """보직 → 어느 장 칸(플랫폼장/팀장·그룹장/PL·PM/파트장)에 O — 직책명이 먼저, 없으면 조직 단계."""
-    from services.leader_sync import head_layer
-    return HEAD_COLS.get(head_layer(t['title'], t['layer'] or 0), '')
+def post_detail(t: dict) -> str:
+    """보직 기간의 보직상세 — 고친 값, 없으면 직책명·조직 단계로."""
+    return t['values'].get('보직상세') or detail_from(t['title'], t['layer'] or 0)
+
+
+def post_kind(t: dict) -> str:
+    """보직 기간의 보직구분 — 고친 값, 없으면 보직상세 코드(십의 자리), 그것도 아니면 직책명·조직 단계로."""
+    if t['values'].get('보직구분'):
+        return t['values']['보직구분']
+    layer = t['layer'] or 0
+    return kind_from(post_detail(t)) or kind_from(detail_from(t['title'], layer), layer)  # 주관식 상세면 직책명으로
 
 
 def _title_rank(title: str) -> tuple:
-    return (TITLE_ORDER.index(title) if title in TITLE_ORDER else len(TITLE_ORDER), title)
+    return (rank(title, 2.5), title)  # 1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반
 
 
 # ── 기간 읽고 쓰기 ──────────────────────────────────────────────────
@@ -121,12 +121,7 @@ def ensure() -> None:
 
 
 def _ensure() -> None:
-    with db.SessionLocal() as s:  # 예전에 적은 직책 이름(Master·수석 등)은 임원/Master · R.Master · 일반으로
-        odd = list(s.scalars(select(LeaderTerm).where(LeaderTerm.kind == TITLE, LeaderTerm.title.not_in(TITLES))))
-        for t in odd:
-            t.title = norm_title(t.title) or GENERAL
-        if odd:
-            s.commit()
+    migrate_titles()
     if not has_terms():
         seed_from_current()
         return
@@ -135,6 +130,19 @@ def _ensure() -> None:
     new = {r['id'] for r in leaders.list_status(include_former=False, raw=True)} - have
     if new:
         seed_from_current(merge=True, only=new, default_start=date.today().isoformat())
+
+
+def migrate_titles() -> None:
+    """예전 직책 이름(임원/Master·R.Master·DE·일반)을 코드 값(1. 임원/Master·2. DE/R.Master·3. 일반)으로."""
+    with db.SessionLocal() as s:
+        odd = list(s.scalars(select(LeaderTerm).where(LeaderTerm.kind == TITLE, LeaderTerm.title.not_in(TITLES))))
+        changed = False
+        for t in odd:
+            new = norm_title(t.title) or GENERAL
+            if new != t.title:
+                t.title, changed = new, True
+        if changed:
+            s.commit()
 
 
 def has_terms() -> bool:
@@ -198,6 +206,27 @@ def update_term(term_id: int, **fields) -> dict:
         return _dict(t)
 
 
+def set_post_code(term_id: int, column: str, value: str) -> dict:
+    """보직 기간의 보직구분·보직상세를 고친다 — 목록 값은 코드로 맞추고, 비우거나 직책명으로 정해지는 값과 같으면
+    직책명을 따른다 (고친 값을 지움)."""
+    if column not in ('보직구분', '보직상세'):
+        raise ValueError(f'보직구분·보직상세만 고칠 수 있습니다: {column}')
+    with db.SessionLocal() as s:
+        t = s.get(LeaderTerm, term_id)
+        if t is None:
+            raise ValueError('기간을 찾을 수 없습니다.')
+        cur = _dict(t)
+    if cur['kind'] != POST:
+        raise ValueError('보직구분·보직상세는 보직 기간에만 있습니다.')
+    value = norm_kind(value) if column == '보직구분' else norm_detail(value)
+    vals = dict(cur['values'])
+    vals.pop(column, None)
+    auto = post_detail({**cur, 'values': vals}) if column == '보직상세' else post_kind({**cur, 'values': vals})
+    if value and value != auto:
+        vals[column] = value
+    return update_term(term_id, values=vals)
+
+
 def rename_value(old: str, new: str) -> None:
     """더한 칸 이름을 바꿀 때 — 기간마다 적은 값도 새 이름으로."""
     with db.SessionLocal() as s:
@@ -218,12 +247,12 @@ def delete_term(term_id: int) -> None:
 
 
 def covering(person_id: int, day: str | None = None) -> list[dict]:
-    """그날 걸친 기간 — 보직(큰 조직 먼저) 다음 직책(임원/Master → R.Master → …)."""
+    """그날 걸친 기간 — 보직(큰 보직 먼저) 다음 직책(1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반)."""
     d = _day(day)
     ts = [t for t in terms_of(person_id) if covers(t, d)]
-    posts = sorted((t for t in ts if t['kind'] == POST), key=lambda t: (t['layer'] or 9, t['org']))
-    titles = sorted((t for t in ts if t['kind'] == TITLE and not (posts and t['title'] == GENERAL)),
-                    key=lambda t: _title_rank(t['title']))  # 보직이 있으면 '일반' 직책은 보지 않는다
+    posts = sorted((t for t in ts if t['kind'] == POST),
+                   key=lambda t: (rank(post_kind(t), 8), t['layer'] or 9, t['org']))
+    titles = sorted((t for t in ts if t['kind'] == TITLE), key=lambda t: _title_rank(t['title']))
     return posts + titles
 
 
@@ -272,8 +301,8 @@ def join(person_ids, day: str | None = None) -> list[str]:
         else:
             row = leaders.status_row(pid) or {}
             lv = {i: row.get(c, '') for i, c in enumerate(ORG_COLS, start=1) if row.get(c)}
-            kind = TITLE if row.get('직책구분') in TITLE_ORDER else POST
-            add_term(pid, kind, row.get('직책구분', '') if kind == TITLE else '', d, end,
+            kind = TITLE if norm_title(row.get('직책구분')) in TITLE_ORDER else POST
+            add_term(pid, kind, norm_title(row.get('직책구분', '')) if kind == TITLE else '', d, end,
                      org_levels=lv if kind == POST else {}, layer=max(lv) if lv and kind == POST else 0)
         with db.SessionLocal() as s:
             p = s.get(Person, pid)
@@ -293,13 +322,12 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
     ts = [t for t in terms if covers(t, day)]
     if not ts:
         return None
-    posts = sorted((t for t in ts if t['kind'] == POST), key=lambda t: (t['layer'] or 9, t['org']))
-    titles = sorted((t for t in ts if t['kind'] == TITLE and not (posts and t['title'] == GENERAL)),
-                    key=lambda t: _title_rank(t['title']))  # 보직이 있으면 '일반' 직책은 보지 않는다
+    posts = sorted((t for t in ts if t['kind'] == POST),
+                   key=lambda t: (rank(post_kind(t), 8), t['layer'] or 9, t['org']))  # 큰 보직 먼저
+    titles = sorted((t for t in ts if t['kind'] == TITLE and t['title'] != GENERAL),
+                    key=lambda t: _title_rank(t['title']))
     row, edited = leaders._status_of(p)  # 사람 칸 + 사람에게 붙은 값(기간에 값이 없을 때)
     when = date.fromisoformat(day)
-    for c in HEAD_COLS.values():
-        row[c] = ''
     if posts:
         main = posts[0]
         for i, c in enumerate(ORG_COLS, start=1):
@@ -307,28 +335,25 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
                 row[c] = main['org_levels'].get(i, '')
         if not any(row[c] for c in ORG_COLS) and main['org']:
             row['과제/파트명'] = main['org']
-        row['보직장'] = 'O'
-        for t in posts:
-            h = head_col(t)
-            if h:
-                row[h] = 'O'
+        row['보직구분'], row['보직상세'] = post_kind(main), post_detail(main)
+        edited.update(c for c in ('보직구분', '보직상세') if main['values'].get(c))
         row['보직 수행시작일'] = main['start']
         row['보직 수행기간'] = leaders.tenure_years(main['start'], today=when) if main['start'] else ''
     else:
-        row['보직장'] = ''
+        row['보직구분'], row['보직상세'] = NO_POST, ''
         row['보직 수행시작일'] = row['보직 수행기간'] = ''
     if titles:
         row['직책구분'] = titles[0]['title']
         row['직책 수행시작일'] = titles[0]['start']
         row['직책 수행기간'] = leaders.tenure_years(titles[0]['start'], today=when) if titles[0]['start'] else ''
     else:
-        row['직책구분'] = '보직장'
+        row['직책구분'] = GENERAL
         row['직책 수행시작일'] = row['직책 수행기간'] = ''
     general = [t for t in ts if t['kind'] == TITLE and t not in titles]  # 가린 '일반' 직책의 값도 (가장 뒤로)
     for t in general + list(reversed(titles)) + list(reversed(posts)):  # 맨 앞 보직의 값이 마지막에 — 가장 앞선다
         sait = t['values'].get('_sait') or {}
         for c, v in list(sait.items()) + list(t['values'].items()):  # 불러온 값(_sait) 위에 고친 값
-            if c in TERM_COMPUTED or c in TERM_DATE_COLS or c in PERSON_COLS or c.startswith('_'):
+            if c in TERM_COMPUTED or c in TERM_DATE_COLS or c in PERSON_COLS or c in CODE_COLS or c.startswith('_'):
                 continue
             row[c] = v
             if c in t['values'] and str(v) != str(sait.get(c, '')):
@@ -365,11 +390,7 @@ def roster(day: str | None = None, query: str = '', include_former: bool = False
             continue
         out.append(row)
 
-    def key(r):
-        order = r['_order']
-        group = 0 if order else (-1 if r['직책구분'] == '임원/Master' else 1)
-        return (r['former'], group, order, r['보직장'] != 'O', leaders.KIND_ORDER.get(r['직책구분'], 9), r['성명'])
-    out.sort(key=key)
+    out.sort(key=leaders.sort_key)
     pos = {pid: i for i, pid in enumerate(leaders.live_order())}
     if pos:
         out.sort(key=lambda r: (r['former'], r['id'] not in pos, pos.get(r['id'], 0)))
@@ -388,9 +409,10 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
     """기준일 표의 칸 하나를 고친다.
     - 사람 칸(사원번호·성명·CL·Knox ID·부서명·부서원 수) → 사람에게 (leaders.save_person_status)
     - 보직 수행시작일 → 그날 맡은 (맨 앞) 보직의 시작일 / 직책 수행시작일 → 그날 (맨 앞) 직책의 시작일
-    - 직책구분 → 그날 직책의 이름 (직책이 없으면 그날부터 새 직책)
+    - 직책구분 → 그날 직책 (없으면 그날부터 새 직책), 보직구분·보직상세 → 그날 (맨 앞) 보직의 값
+      (보직이 없으면 그날부터 새 보직). 목록 값은 코드로 맞추고, 그 밖은 적은 그대로 (services/leader_codes.py)
     - 그 밖(Platform·그룹·과제/파트명·과제구분·과제명·구분·더한 칸) → 그날 맡은 (맨 앞) 기간의 값
-    보직장·장 표시·수행기간은 기간으로 계산하는 칸이라 ✎(기간)에서 고친다."""
+    수행기간은 계산하는 칸이라 고칠 수 없다."""
     d = _day(day)
     value = str(value if value is not None else '').strip()
     if column not in leaders.STATUS_COLUMNS and column not in leaders.custom_columns():
@@ -398,7 +420,7 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
     if column in PERSON_COLS:
         leaders.save_person_status(person_id, column, value)
         return
-    if column in TERM_COMPUTED and column != '직책구분':
+    if column in TERM_COMPUTED:
         raise ValueError(f'{column} 은(는) 보직·직책 기간으로 계산하는 칸입니다 — 줄 맨 앞 ✎ 의 기간에서 고치세요.')
     ts = covering(person_id, d)
     posts = [t for t in ts if t['kind'] == POST]
@@ -413,17 +435,30 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
             raise ValueError('그날 맡은 직책이 없습니다 — ✎ 에서 직책 기간을 넣으세요.')
         update_term(titles[0]['id'], start=value)
         return
-    if column == '직책구분':  # 직책은 임원/Master · R.Master 둘뿐 (그 밖의 이름은 '일반')
-        value = '' if value == '보직장' else norm_title(value)
+    if column == '직책구분':
+        value = norm_title(value)
         real = [t for t in titles if t['title'] != GENERAL]
         if value in ('', GENERAL):
             if real:
-                raise ValueError('직책(임원/Master·R.Master·DE)을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.')
+                raise ValueError(f"직책({real[0]['title']})을 없애려면 ✎ 에서 그 직책 기간을 끝내세요.")
             return
         if real:
             update_term(real[0]['id'], title=value)
         else:
             add_term(person_id, TITLE, value, d)
+        return
+    if column in ('보직구분', '보직상세'):
+        value = norm_kind(value) if column == '보직구분' else norm_detail(value)
+        if not posts:
+            if not value or value == NO_POST:
+                return
+            row = roster_row(person_id, d) or leaders.status_row(person_id) or {}
+            lv = {i: row.get(c, '') for i, c in enumerate(ORG_COLS, start=1) if row.get(c)}
+            add_term(person_id, POST, '', d, '', org_levels=lv, layer=max(lv) if lv else 0, values={column: value})
+            return
+        if value == NO_POST:
+            raise ValueError('보직을 없애려면 ✎ 에서 그 보직 기간을 끝내세요.')
+        set_post_code(posts[0]['id'], column, value)
         return
     if not ts:
         leaders.save_person_status(person_id, column, value)
@@ -466,26 +501,33 @@ def seed_from_current(merge: bool = False, only: set | None = None, default_star
             manual, info = _loads(p.leader_manual), _loads(p.leader_info)
             assignment = (p.assignment or '').split(',')[0].strip()
         vals = {c: str(v) for c, v in manual.items()
-                if c not in PERSON_COLS and c not in TERM_COMPUTED and c not in TERM_DATE_COLS
+                if c not in PERSON_COLS and c not in TERM_COMPUTED and c not in TERM_DATE_COLS and c not in CODE_COLS
+                and c not in ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
                 and not c.startswith('_') and str(v or '').strip()}
         seen = first_seen.get(pid, default_start)
         now = covering(pid, today)
         post = next((t for t in now if t['kind'] == POST), None)
-        title_kind = r['직책구분'] if r['직책구분'] not in ('보직장', '') else ''
-        if (r['보직장'] == 'O' or r['직책구분'] == '보직장') and post is None:  # 직책구분에 '보직장'만 적은 사람도
+        old = {**info, **manual}  # 예전 칸(보직장·플랫폼장/팀장·그룹장/PL·PM/파트장 O, 직책구분 '보직장')도 읽는다
+        title_kind = norm_title(old.get('직책구분') or r['직책구분'])
+        has_post = old.get('보직장') == 'O' or old.get('직책구분') == '보직장' or \
+            any(old.get(c) == 'O' for c in ('플랫폼장/팀장', '그룹장/PL', 'PM/파트장')) or \
+            norm_kind(old.get('보직구분')) not in ('', NO_POST)
+        if has_post and post is None:
             lv = {i: r.get(c, '') for i, c in enumerate(ORG_COLS, start=1) if r.get(c)}
-            layer = 3 if r.get('PM/파트장') == 'O' else 2 if r.get('그룹장/PL') == 'O' else \
-                1 if r.get('플랫폼장/팀장') == 'O' else (max(lv) if lv else 0)
+            layer = 3 if old.get('PM/파트장') == 'O' else 2 if old.get('그룹장/PL') == 'O' else \
+                1 if old.get('플랫폼장/팀장') == 'O' else (max(lv) if lv else 0)
+            codes = {c: v for c in ('보직구분', '보직상세') if (v := (norm_kind if c == '보직구분' else norm_detail)(
+                old.get(c))) and v != NO_POST}
             post = add_term(pid, POST, assignment, r['보직 수행시작일'] or seen, '', org_levels=lv, layer=layer,
-                            values={**vals, **({'_order': info['_order']} if info.get('_order') else {})})
+                            values={**vals, **codes, **({'_order': info['_order']} if info.get('_order') else {})})
             n += 1
         elif post is not None and vals:
             update_term(post['id'], values={**vals, **post['values']})  # 기간에 이미 있는 값이 앞선다
         if title_kind and not any(t['kind'] == TITLE and t['title'] == title_kind for t in now) \
-                and (title_kind != '일반' or post is None):
+                and (title_kind != GENERAL or post is None):
             add_term(pid, TITLE, title_kind, seen, '', values=vals if post is None else {})
             n += 1
         if not terms_of(pid):  # 무엇으로도 기간이 안 생긴 사람 — 명단에서 사라지지 않게 '일반'으로
-            add_term(pid, TITLE, '일반', seen, '', values=vals)
+            add_term(pid, TITLE, GENERAL, seen, '', values=vals)
             n += 1
     return n

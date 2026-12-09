@@ -81,13 +81,14 @@ def test_fetch_leaders_current_holders_and_rmaster():
     st = got['박팀장']['status']
     assert (st['Platform'], st['그룹'], st['과제/파트명'], st['부서명'], st['CL'], st['구분']) == \
         ('AI센터', 'AI팀', '', 'AI팀', 'CL4', 'R&D')
-    # 직책명 '팀장' 이라 2단계 조직이어도 플랫폼장/팀장 칸 (직책명이 단계보다 먼저)
-    assert (st['직책구분'], st['보직장'], st['플랫폼장/팀장'], st['그룹장/PL'], st['PM/파트장']) == ('보직장', 'O', 'O', '', '')
+    # 직책명 '팀장' 이라 2단계 조직이어도 3. 팀장 (직책명이 단계보다 먼저)
+    assert (st['직책구분'], st['보직구분'], st['보직상세']) == ('3. 일반', '3. 팀장', '31. 팀장')
     assert st['과제명'] == '언어과제(신), 비전과제' and st['보직 수행시작일'] == '2026-06-30'
-    assert got['김영수']['status']['직책구분'] == '임원/Master' and got['김영수']['status']['플랫폼장/팀장'] == 'O'
+    assert got['김영수']['status']['직책구분'] == '1. 임원/Master' and got['김영수']['status']['보직상세'] == '32. 센터장'
     sm = got['서마스터']['status']  # 보직 없는 R.Master — 자기 소속(org_code)의 조직으로
-    assert (sm['직책구분'], sm['보직장'], sm['Platform'], sm['그룹'], sm['Knox ID']) == ('R.Master', '', 'AI센터', 'AI팀', 'sm.seo')
-    assert got['정그룹']['status']['플랫폼장/팀장'] == 'O' and got['정그룹']['status']['그룹장/PL'] == 'O'
+    assert (sm['직책구분'], sm['보직구분'], sm['Platform'], sm['그룹'], sm['Knox ID']) == \
+        ('2. DE/R.Master', '9. 일반', 'AI센터', 'AI팀', 'sm.seo')
+    assert (got['정그룹']['status']['보직구분'], got['정그룹']['status']['보직상세']) == ('3. 팀장', '31. 팀장')  # 큰 보직
     assert got['정그룹']['assignment'] == '그룹장, 팀장' and got['정그룹']['org'] == '반도체연구소, 반도체1팀'
     assert got['박팀장']['org_path'] == 'AI센터 > AI팀' and got['박팀장']['position'] == 'CL4'
     assert got['박팀장']['hire_date'] == '2005-01-01'
@@ -135,8 +136,8 @@ def test_status_rows_execs_and_manual_edits_survive_sync(env):
     assert list(rows) == ['김영수', '박팀장', '서마스터', '정그룹', '무사번']
     # 부서원 수 — 맡은 조직(하위 포함)에 지금 소속된 사람, 본인 빼고 (서마스터만 AI팀 소속으로 잡힘)
     assert (rows['김영수']['부서원 수'], rows['박팀장']['부서원 수'], rows['서마스터']['부서원 수']) == ('1', '1', '')
-    assert rows['김영수']['직책구분'] == '임원/Master' and rows['김영수']['Platform'] == 'AI센터'
-    assert rows['무사번']['직책구분'] == '일반' and rows['무사번']['부서명'] == '테스트파트'
+    assert rows['김영수']['직책구분'] == '1. 임원/Master' and rows['김영수']['Platform'] == 'AI센터'
+    assert rows['무사번']['직책구분'] == '3. 일반' and rows['무사번']['부서명'] == '테스트파트'
     assert list(leaders.list_status()[0])[:len(leaders.STATUS_COLUMNS)] == leaders.STATUS_COLUMNS
     park = rows['박팀장']['id']
     leaders.save_status(park, '과제구분', '국책')
@@ -267,7 +268,7 @@ def test_platform_group_dept_come_from_own_record_by_sid(env):
         c.execute(text("UPDATE researchers SET org_code='AI팀', department='AI전략실' WHERE researcher_id='L002'"))
     st = {x['name']: x['status'] for x in leader_sync.fetch_leaders()}['정그룹']
     assert (st['Platform'], st['그룹'], st['부서명']) == ('AI센터', 'AI팀', 'AI전략실')
-    assert st['플랫폼장/팀장'] == 'O'  # 보직은 맡은 조직 기준 그대로
+    assert st['보직구분'] == '3. 팀장'  # 보직은 맡은 조직 기준 그대로
     leader_sync.sync_leaders()
     jung = {x['성명']: x for x in leaders.list_status()}['정그룹']
     base = jung['Platform']  # 보직 기간의 조직(맡은 조직)
@@ -298,8 +299,8 @@ def test_head_columns_follow_assignment_title(env):
         ('AI팀', 'R&D', 'AI센터', 'AI팀', '', '1010', 'D-AI', 'D-C', '', 'L003', '최예전', 'PL', '', '2026', '09', '30')]
     _team(env, team)
     got = {x['name']: x['status'] for x in leader_sync.fetch_leaders()}
-    assert (got['박팀장']['그룹장/PL'], got['박팀장']['PM/파트장']) == ('', 'O')
-    assert (got['최예전']['그룹장/PL'], got['최예전']['플랫폼장/팀장']) == ('O', '')  # 단계 칸이 비어도 직책명으로
+    assert (got['박팀장']['보직구분'], got['박팀장']['보직상세']) == ('5. 파트장/TL(공식)', '51. PM(공식)')
+    assert (got['최예전']['보직구분'], got['최예전']['보직상세']) == ('4. 그룹장/PL', '41. PL')  # 단계 칸이 비어도 직책명으로
 
 
 def test_numeric_sids_keep_leading_zeros(env, tmp_path):
@@ -481,7 +482,7 @@ def test_edit_roster_by_reference_date():
     # 보직 기간을 넣으면 보직 수행시작일·기간이 그 기준일로 계산된다
     leader_terms.add_term(a['id'], leader_terms.POST, '파트장', '2025-07-01', org_levels={3: '비전파트'}, layer=3)
     r = leader_terms.roster_row(a['id'], '2026-07-01')
-    assert (r['보직 수행시작일'], r['보직 수행기간'], r['과제/파트명'], r['PM/파트장']) == ('2025-07-01', '1.0년', '비전파트', 'O')
+    assert (r['보직 수행시작일'], r['보직 수행기간'], r['과제/파트명'], r['보직상세']) == ('2025-07-01', '1.0년', '비전파트', '50. 파트장(공식)')
     assert {c['id'] for c in leaders.people_choices()} == {a['id'], b['id']}
 
 
