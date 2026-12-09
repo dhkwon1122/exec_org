@@ -403,7 +403,7 @@ def roster(day: str | None = None, query: str = '', include_former: bool = False
         out.append(row)
 
     out.sort(key=leaders.sort_key)
-    pos = {pid: i for i, pid in enumerate(leaders.live_order())}
+    pos = {pid: i for i, pid in enumerate(leaders.live_order(d))}
     if pos:
         out.sort(key=lambda r: (r['former'], r['id'] not in pos, pos.get(r['id'], 0)))
     return out
