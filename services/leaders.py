@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from services import db, profile, store
 from services.db import Person, PersonLeadership
-from services.leader_codes import EXEC, GENERAL, NO_POST, norm_title, rank
+from services.leader_codes import EXEC, GENERAL, NO_POST, detail_rank, norm_title, rank
 from services.leader_sync import LEADERSHIP_DIMS
 
 OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (동료+상사+부서원 평균)
@@ -250,17 +250,19 @@ def _status_of(p: Person) -> tuple[dict, set]:
 
 
 def sort_key(r: dict) -> tuple:
-    """명단 정렬 — 조직코드 순(조직을 모르는 임원은 맨 위, 그 밖은 맨 아래), 한 조직 안에서는 보직구분 → 직책구분 → 성명."""
+    """명단 정렬 — 조직 건제 순(People in SAIT 팀/리더 참조의 조직코드 오름차순 — 보직이면 맡은 조직, 아니면 소속 조직;
+    조직을 모르는 임원은 맨 위, 그 밖은 맨 아래), 한 조직 안에서는 보직상세 순(10 원장 … 61 PM(비공식), 보직 없으면 뒤)
+    → 직책구분 → 성명."""
     order = r.get('_order') or []
     group = 0 if order else (-1 if r.get('직책구분') == EXEC else 1)
-    return (r.get('former', False), group, order, rank(r.get('보직구분'), 8), rank(r.get('직책구분'), 2.5),
-            r.get('성명', ''))
+    return (r.get('former', False), group, order, detail_rank(r.get('보직상세'), r.get('보직구분')),
+            rank(r.get('직책구분'), 2.5), r.get('성명', ''))
 
 
 def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:
     """리더급 현황 — 리더 + 지금 임원. 행마다 STATUS_COLUMNS 칸과 id·role·former·edited(고친 칸).
     오늘 맡은 보직·직책 기간이 있는 사람은 그 기간으로 계산한 칸(leader_terms.roster_row)으로 — raw 면 사람에게 붙은 값만.
-    조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직구분 → 직책구분 → 성명.
+    조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직상세 → 직책구분 → 성명 (sort_key).
     조직을 모르는 임원은 맨 위, 그 밖의 사람은 맨 아래."""
     words = [w.lower() for w in store.search_terms(query or '')]
     with db.SessionLocal() as s:

@@ -197,3 +197,22 @@ def test_old_title_names_and_post_marks_are_migrated():
         s.commit()
     lt.ensure()
     assert sorted(t['title'] for t in lt.terms_of(a['id'])) == ['2. DE/R.Master', '2. DE/R.Master']
+
+
+def test_roster_sorted_by_org_code_then_post_detail():
+    """조직 건제 순(조직코드 오름차순) → 같은 조직이면 보직상세 순 → 보직 없는 사람."""
+    from services import leader_codes as lc
+    assert [lc.detail_rank(d, k) for d, k in (('31. 팀장', ''), ('연구소장', '3. 팀장'), ('본부장', ''), ('', '9. 일반'))] == \
+        [31.0, 39.0, 70.0, 99.0]
+    ppl = {n: store.create_person(n, role='leader', source_id=n)['id'] for n in ('가PM', '나팀장', '다PL', '라없음', '마타조직')}
+    lt.ensure()
+    team, other = [1010, '1010', 0, 'AI팀'], [900, '900', 0, '기획팀']
+    for n, title, order in (('가PM', 'PM', team), ('나팀장', '팀장', team), ('다PL', 'PL', team),
+                            ('마타조직', '파트장', other)):
+        lt.add_term(ppl[n], lt.POST, title, '2026-01-01', org_levels={2: 'AI팀'}, layer=2, values={'_order': order})
+    from services.db import Person
+    with db.SessionLocal() as s:  # 보직 없는 사람 — 소속 조직(AI팀) 코드로
+        import json
+        s.get(Person, ppl['라없음']).leader_info = json.dumps({'_order': team})
+        s.commit()
+    assert _names('2026-06-01') == ['마타조직', '나팀장', '다PL', '가PM', '라없음']

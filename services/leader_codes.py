@@ -112,3 +112,15 @@ def rank(v, default: float) -> float:
     """정렬용 — 목록 값은 코드, 그 밖(주관식)은 default."""
     c = code_of(v)
     return float(c) if c is not None else default
+
+
+def detail_rank(detail, kind='') -> float:
+    """한 조직 안의 정렬 — 보직상세 코드(10 원장 … 61 PM(비공식)). 주관식 상세면 보직구분 코드 뒤(3. 팀장 → 39),
+    그것도 모르면 70, 보직이 없으면 99."""
+    c = code_of(detail)
+    if c in POST_DETAIL_CODES:
+        return float(c)
+    k = code_of(kind)
+    if k in POST_KIND_CODES and k != 9:
+        return k * 10 + 9.0
+    return 70.0 if str(detail or '').strip() else 99.0
