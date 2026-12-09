@@ -835,3 +835,18 @@ def test_gubun_hidden_from_saved_columns_once(tmp_path, monkeypatch):
     assert leaders.live_columns() == ['성명', 'CL']
     leaders.set_live_columns(['성명', 'CL', '구분'])
     assert leaders.live_columns() == ['성명', 'CL', '구분']
+
+
+def test_export_style_10pt_shrink_to_fit_and_narrow(tmp_path, monkeypatch):
+    """엑셀 — 글자 10pt, 모든 칸 셀에 맞춤(줄바꿈 없음), 긴 글도 열 너비는 기준의 0.7배까지."""
+    from openpyxl import Workbook as WB
+    ws = WB().active
+    ws.append(['성명', '과제명', '메모'])
+    ws.append(['가리더', '아주 긴 과제 이름' * 10, 'x'])
+    leaders.style_sheet(ws, caps=[30, 40, 30])
+    for row in ws.iter_rows():
+        for c in row:
+            assert c.font.size == 10
+    data = ws[2]
+    assert all(c.alignment.shrink_to_fit and not c.alignment.wrap_text for c in data)
+    assert ws.column_dimensions['B'].width == 28 and ws.column_dimensions['A'].width < 10
