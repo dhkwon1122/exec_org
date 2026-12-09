@@ -134,7 +134,7 @@ def test_status_rows_execs_and_manual_edits_survive_sync(env):
     rows = {r['성명']: r for r in leaders.list_status()}
     # 조직 편제 순 — AI센터(1000, 김영수) > AI팀(1010, 박팀장 → 소속원 서마스터) > 반도체연구소(2000) > 조직 모름
     assert list(rows) == ['김영수', '박팀장', '서마스터', '정그룹', '무사번']
-    # 부서원 수 — 맡은 조직(하위 포함)에 지금 소속된 사람, 본인 빼고 (서마스터만 AI팀 소속으로 잡힘)
+    # 부서원 수 — 과제/파트명 조직(없으면 맡은 조직, 하위 포함)에 지금 소속된 사람 전체 (서마스터만 AI팀 소속으로 잡힘)
     assert (rows['김영수']['부서원 수'], rows['박팀장']['부서원 수'], rows['서마스터']['부서원 수']) == ('1', '1', '')
     assert rows['김영수']['직책구분'] == '1. 임원/Master' and rows['김영수']['Platform'] == 'AI센터'
     assert rows['무사번']['직책구분'] == '9. 일반' and rows['무사번']['부서명'] == '테스트파트'

@@ -139,6 +139,20 @@ class _Orgs:
             stack.extend(self.children.get(d, []))
         return out
 
+    def at_level(self, dep: str, n: int) -> str:
+        """dep 에서 위로 올라가며 n 단계 조직 (없으면 '')."""
+        cur, seen = dep, set()
+        while cur in self.nodes and cur not in seen:
+            if self.layer(cur) == n:
+                return cur
+            seen.add(cur)
+            cur = _s(self.nodes[cur].get('upper_dep_id'))
+        return ''
+
+    def members(self, dep: str) -> int:
+        """그 조직(하위 조직 포함)에 지금 소속된 사람 전체 수 — 조직장 본인 포함."""
+        return len(set().union(*(self.member_ids.get(d, set()) for d in self.subtree(dep)))) if dep else 0
+
     def headcount(self, deps: list[str], exclude: str = '') -> int:
         """맡은 조직들(하위 조직 포함)에 지금 소속된 사람 수 — exclude(본인)는 빼고."""
         alld = set().union(*(self.subtree(d) for d in deps)) if deps else set()
@@ -277,6 +291,7 @@ def _tasks(engine, sids) -> dict[str, str]:
 
 def _status(sid: str, r: dict, orgs: _Orgs, deps: list[str], kind: str, task: str) -> dict:
     """리더급 현황 칸 (services/leaders.py STATUS_COLUMNS 이름 그대로).
+    부서원 수는 과제/파트명에 적힌 조직(맡은 조직의 3단계 — 없으면 맡은 조직)의 부서원 전체 수(하위 조직·본인 포함).
     Platform·그룹·부서명은 사번으로 읽은 그 사람의 소속(researchers 의 org_code → 조직 1·2단계, department) —
     맡은 조직이 아니라 (Researcher-board 의 org_code_label_maps 와 같은 기준). 소속 조직을 못 찾으면 맡은 조직으로.
     과제/파트명·구분은 맡은 조직(없으면 소속)."""
@@ -295,7 +310,8 @@ def _status(sid: str, r: dict, orgs: _Orgs, deps: list[str], kind: str, task: st
         '보직구분': leader_codes.kind_from(*details[0]) if details else leader_codes.NO_POST,
         '보직상세': details[0][0] if details else '',
         '과제명': task, '보직 수행시작일': min((orgs.since(d, sid) for d in deps if orgs.since(d, sid)), default=''),
-        '부서원 수': str(orgs.headcount(deps, sid)) if deps else '',
+        # 부서원 수 — 과제/파트명에 적힌 조직(맡은 조직의 3단계)의 부서원 전체 수, 3단계가 없으면 맡은 조직
+        '부서원 수': str(orgs.members(orgs.at_level(home, 3) or home)) if deps else '',
         '_order': orgs.order(home) if home else [],  # 조직코드 순 (services/leaders.py list_status 정렬)
     }
 

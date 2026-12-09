@@ -167,10 +167,10 @@ def test_codes_for_title_and_post_with_free_text():
     lt.set_cell('', b['id'], '보직구분', '사업부장')
     assert lt.roster_row(b['id'])['보직구분'] == '1. 사업부장'
     lt.set_cell('', b['id'], '보직구분', '')  # 비우면 다시 보직상세로
-    lt.set_cell('', b['id'], '보직상세', '')  # 비우면 다시 직책명으로
-    assert lt.roster_row(b['id'])['보직상세'] == '31. 팀장'
+    lt.set_cell('', b['id'], '보직상세', '')  # 비우면 다시 보직명으로 — 42 를 고를 때 보직명도 T/F장 이 됐다
+    assert lt.roster_row(b['id'])['보직상세'] == '42. T/F장'
     lt.set_cell('', b['id'], '보직상세', '연구소장')  # 주관식
-    assert (lt.roster_row(b['id'])['보직상세'], lt.roster_row(b['id'])['보직구분']) == ('연구소장', '3. 팀장')
+    assert (lt.roster_row(b['id'])['보직상세'], lt.roster_row(b['id'])['보직구분']) == ('연구소장', '4. 그룹장/PL')  # 보직명(T/F장)으로
     with pytest.raises(ValueError, match='끝내세요'):
         lt.set_cell('', b['id'], '보직구분', '9')
     # 보직이 없는 사람에게 보직구분을 적으면 그날부터 보직
@@ -279,3 +279,37 @@ def test_no_post_hides_member_count(env):
     assert next(x for x in leaders.list_status() if x['id'] == pid)['부서원 수'] == ''
     lt.set_cell('', pid, '보직구분', '3')  # 다시 보직 — 부서원 수가 보인다
     assert lt.roster_row(pid)['부서원 수'] == count
+
+
+def test_member_count_is_whole_part_org(env):
+    """부서원 수 — 과제/파트명에 적힌 조직(3단계)의 부서원 전체(하위 조직·본인 포함). 3단계가 없으면 맡은 조직."""
+    from tests.test_leaders import PEOPLE, _text_table
+    from tests.test_people_sync import COLS
+    people = [p if p[0] != 'M001' else p[:3] + ('일반파트',) + p[4:] for p in PEOPLE]  # 서마스터 → 일반파트 소속
+    people.append(('P001', '오파트', '일반파트', '일반파트', 'CL3', '', '', '재직', '2026', '9', 'Y', '1985', '2012-01-01', ''))
+    people.append(('P002', '유연구', '일반파트', '일반파트', 'CL2', '', '', '재직', '2026', '9', 'Y', '1990', '2016-01-01', ''))
+    _text_table(env, 'researchers', COLS, people)
+    _team(env, TEAM + [('일반파트', 'R&D', 'AI센터', 'AI팀', '일반파트', '1011', 'D-P', 'D-AI', '3', 'P001', '오파트',
+                        '파트장', '', '2026', '09', '30')])
+    leader_sync.sync_leaders()
+    rows = {r['성명']: r for r in lt.roster()}
+    assert rows['오파트']['과제/파트명'] == '일반파트' and rows['오파트']['부서원 수'] == '3'  # 본인·서마스터·유연구
+    assert rows['박팀장']['부서원 수'] == '3'  # AI팀 (과제/파트명 없음) — 하위 일반파트 포함
+
+
+def test_post_detail_fills_post_name():
+    """보직상세를 목록에서 고르면 보직명에 괄호 뺀 이름 — 50. 파트장(공식) → 파트장. 보직명을 따로 고치면 그대로,
+    목록에 없는 말(주관식)은 보직명을 바꾸지 않는다."""
+    from services import leader_codes as lc
+    assert [lc.detail_name(v) for v in ('50. 파트장(공식)', '61', 'T/F장', '센터장', '연구소장(겸)', '')] == \
+        ['파트장', 'PM', 'T/F장', '센터장', '', '']
+    a = store.create_person('가보직', role='leader', source_id='A9')
+    t = lt.add_term(a['id'], lt.POST, '팀장', '2024-01-01', '', org_levels={1: 'AI센터', 2: 'AI팀'}, layer=2)
+    lt.set_post_code(t['id'], '보직상세', '60')
+    got = next(x for x in lt.terms_of(a['id']) if x['id'] == t['id'])
+    assert got['title'] == '파트장' and lt.post_detail(got) == '60. 파트장(비공식)'
+    lt.set_post_code(t['id'], '보직상세', '51', fill_title=False)
+    got = next(x for x in lt.terms_of(a['id']) if x['id'] == t['id'])
+    assert got['title'] == '파트장' and lt.post_detail(got) == '51. PM(공식)'
+    lt.set_cell('', a['id'], '보직상세', '41')  # 표에서 바로 고쳐도
+    assert next(x for x in lt.terms_of(a['id']) if x['id'] == t['id'])['title'] == 'PL'

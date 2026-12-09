@@ -72,6 +72,15 @@ def norm_detail(v) -> str:
     return _norm(v, POST_DETAIL_CODES, _DETAIL_ALIASES)
 
 
+def detail_name(v) -> str:
+    """목록에서 고른 보직상세 → 보직명 (괄호 뺀 이름): '50. 파트장(공식)' → '파트장', '61. PM(비공식)' → 'PM'.
+    목록에 없는 말(주관식)은 '' — 보직명을 바꾸지 않는다."""
+    c = code_of(norm_detail(v))
+    if c is None:
+        return ''
+    return re.sub(r'\s*[(（][^)）]*[)）]', '', POST_DETAIL_CODES[c]).strip()
+
+
 def code_of(v) -> int | None:
     """'31. 팀장' → 31 (목록에 있는 값만)."""
     m = re.match(r'^(\d{1,2})\. ', str(v or ''))

@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from services import db, leaders
 from services.db import LeaderTerm, Person
-from services.leader_codes import (DE, EXEC, GENERAL, NO_POST, RMASTER, detail_from, kind_from, norm_detail,
+from services.leader_codes import (DE, EXEC, GENERAL, NO_POST, RMASTER, detail_from, detail_name, kind_from, norm_detail,
                                    norm_kind, norm_title, rank)
 
 POST, TITLE = '보직', '직책'
@@ -206,9 +206,9 @@ def update_term(term_id: int, **fields) -> dict:
         return _dict(t)
 
 
-def set_post_code(term_id: int, column: str, value: str) -> dict:
-    """보직 기간의 보직구분·보직상세를 고친다 — 목록 값은 코드로 맞추고, 비우거나 직책명으로 정해지는 값과 같으면
-    직책명을 따른다 (고친 값을 지움)."""
+def set_post_code(term_id: int, column: str, value: str, fill_title: bool = True) -> dict:
+    """보직 기간의 보직구분·보직상세를 고친다 — 목록 값은 코드로 맞추고, 비우거나 보직명으로 정해지는 값과 같으면
+    보직명을 따른다 (고친 값을 지움). 보직상세를 고르면 보직명도 그 이름(괄호 뺀 것)으로 (fill_title)."""
     if column not in ('보직구분', '보직상세'):
         raise ValueError(f'보직구분·보직상세만 고칠 수 있습니다: {column}')
     with db.SessionLocal() as s:
@@ -219,10 +219,13 @@ def set_post_code(term_id: int, column: str, value: str) -> dict:
     if cur['kind'] != POST:
         raise ValueError('보직구분·보직상세는 보직 기간에만 있습니다.')
     value = norm_kind(value) if column == '보직구분' else norm_detail(value)
+    picked = column == '보직상세' and value and fill_title and detail_name(value)
+    if picked:  # 고른 보직상세는 보직명과 함께 고친 값으로 남긴다 (고친 칸 표시)
+        cur = update_term(term_id, title=detail_name(value))
     vals = dict(cur['values'])
     vals.pop(column, None)
     auto = post_detail({**cur, 'values': vals}) if column == '보직상세' else post_kind({**cur, 'values': vals})
-    if value and value != auto:
+    if value and (value != auto or picked):
         vals[column] = value
     return update_term(term_id, values=vals)
 
@@ -473,7 +476,8 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
                 return
             row = roster_row(person_id, d) or leaders.status_row(person_id) or {}
             lv = {i: row.get(c, '') for i, c in enumerate(ORG_COLS, start=1) if row.get(c)}
-            add_term(person_id, POST, '', d, '', org_levels=lv, layer=max(lv) if lv else 0, values={column: value})
+            add_term(person_id, POST, detail_name(value) if column == '보직상세' else '', d, '', org_levels=lv,
+                     layer=max(lv) if lv else 0, values={column: value})
             return
         if value == NO_POST:
             raise ValueError('보직을 없애려면 ✎ 에서 그 보직 기간을 끝내세요.')
