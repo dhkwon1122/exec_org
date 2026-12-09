@@ -177,13 +177,13 @@ def test_export_whole_list_with_options_and_mail_attachment(env):
     wb = load_workbook(io.BytesIO(leaders.export_xlsx()))
     assert wb.sheetnames == ['리더급 현황']
     rows = list(wb['리더급 현황'].values)
-    assert list(rows[0]) == leaders.STATUS_COLUMNS
+    assert list(rows[0]) == leaders.DEFAULT_COLUMNS
     assert [r[5] for r in rows[1:]] == [x['성명'] for x in leaders.list_status()]
     # 고르면 칸·시트를 더한다
     wb = load_workbook(io.BytesIO(leaders.export_xlsx(['hr', 'lead', 'note', 'history', 'leadership', 'nope'])))
     assert wb.sheetnames == ['리더급 현황', '리더십진단', '최근 기록']
     head = [c.value for c in wb['리더급 현황'][1]]
-    assert head[len(leaders.STATUS_COLUMNS):] == ['재직상태', '나이', '입사일', '근속(년)', '승격일', '연차', '최종학력',
+    assert head[len(leaders.DEFAULT_COLUMNS):] == ['재직상태', '나이', '입사일', '근속(년)', '승격일', '연차', '최종학력',
                                                   '리더십진단(타인평균)', '메모']
     assert list(wb['최근 기록'].values)[1][4] == '박팀장 면담'
     draft = leaders.draft_mail(['eval', 'career'])
@@ -227,7 +227,7 @@ def test_leader_excel_upload_status_columns_and_new_leaders(env):
     leader_sync.sync_leaders()  # 다시 불러와도 올린 값 유지
     assert {x['성명']: x for x in leaders.list_status()}['박팀장']['과제구분'] == '국책'
     wb = load_workbook(io.BytesIO(leaders.export_xlsx()))
-    assert [c.value for c in wb['리더급 현황'][1]] == leaders.STATUS_COLUMNS
+    assert [c.value for c in wb['리더급 현황'][1]] == leaders.DEFAULT_COLUMNS
 
 
 def _upload(wb_or_bytes, name='현황.xlsx'):
@@ -490,7 +490,7 @@ def test_columns_per_reference_date(tmp_path, monkeypatch):
     from services import leader_versions, leaders, store
     monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
     a = store.create_person('가리더', role='leader', source_id='L1')
-    assert leaders.live_columns() == leaders.STATUS_COLUMNS
+    assert leaders.live_columns() == leaders.DEFAULT_COLUMNS and '구분' not in leaders.live_columns()
     # 칸을 숨기고 '승진 예정' 칸을 더해 값을 적는다
     cols = ['성명', 'CL', '직책구분', '승진 예정']
     leader_versions.set_columns('', cols)
@@ -799,3 +799,14 @@ def test_export_file_name_and_list_follow_valid_date(env):
     assert name == '(25-0101) 대외비_SAIT 리더급 현황.xlsx' and data[:2] == b'PK'
     assert leaders.draft_mail([])['attach_value'] == ['leaders::']  # 오늘이면 예전 모양 그대로
     assert outbox._load_attachments(['leaders::'])[0][0] == leaders.export_filename(today)
+
+
+def test_gubun_hidden_from_saved_columns_once(tmp_path, monkeypatch):
+    """예전에 저장한 칸 목록의 '구분' 은 한 번 빠지고, 다시 켜면 남는다."""
+    import json
+    from services import leaders
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    (tmp_path / 'leader_columns.json').write_text(json.dumps({'columns': ['성명', '구분', 'CL']}), encoding='utf-8')
+    assert leaders.live_columns() == ['성명', 'CL']
+    leaders.set_live_columns(['성명', 'CL', '구분'])
+    assert leaders.live_columns() == ['성명', 'CL', '구분']

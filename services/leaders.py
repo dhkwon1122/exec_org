@@ -21,6 +21,9 @@ OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (�
 STATUS_COLUMNS = ['사원번호', 'Platform', '그룹', '부서명', '과제/파트명', '성명', 'CL', 'Knox ID', '구분', '직책구분',
                   '보직구분', '보직상세', '과제구분', '과제명', '보직 수행시작일', '보직 수행기간',
                   '부서원 수', '직책 수행시작일', '직책 수행기간']
+# 처음부터 보이지 않는 기본 칸 — 칸 고르기에서 켜면 보인다 (구분: People in SAIT 근무형태, 값은 계속 불러온다)
+DEFAULT_HIDDEN = ('구분',)
+DEFAULT_COLUMNS = [c for c in STATUS_COLUMNS if c not in DEFAULT_HIDDEN]
 # 예전 칸(보직장 O·장 표시 O) → 보직구분·보직상세로 바뀜 — 저장해 둔 칸 목록에 있으면 바꿔 보여 준다
 OLD_POST_COLUMNS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
@@ -105,10 +108,16 @@ def _write_cfg(cfg: dict) -> None:
 
 
 def live_columns() -> list[str]:
-    """오늘 기준 화면의 칸 (저장한 적 없으면 기본 칸 전부). 예전 보직장·장 표시 칸은 보직구분·보직상세로."""
-    cols = _read_cfg().get('columns')
+    """오늘 기준 화면의 칸 (저장한 적 없으면 DEFAULT_COLUMNS). 예전 보직장·장 표시 칸은 보직구분·보직상세로.
+    예전에 저장한 칸 목록에서는 DEFAULT_HIDDEN 칸을 한 번 뺀다 — 그 뒤 다시 켜면 그대로 둔다."""
+    cfg = _read_cfg()
+    cols = cfg.get('columns')
     if not (isinstance(cols, list) and cols):
-        return list(STATUS_COLUMNS)
+        return list(DEFAULT_COLUMNS)
+    if not cfg.get('hidden_defaults'):
+        cols = [c for c in cols if c not in DEFAULT_HIDDEN] or list(DEFAULT_COLUMNS)
+        cfg.update(columns=cols, hidden_defaults=True)
+        _write_cfg(cfg)
     out = []
     for c in cols:
         if c in OLD_POST_COLUMNS:
@@ -121,7 +130,7 @@ def live_columns() -> list[str]:
 def set_live_columns(cols) -> list[str]:
     cols = clean_columns(cols)
     cfg = _read_cfg()
-    cfg['columns'] = cols
+    cfg['columns'], cfg['hidden_defaults'] = cols, True
     _write_cfg(cfg)
     return cols
 

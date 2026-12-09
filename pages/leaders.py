@@ -81,7 +81,7 @@ def layout(**_):
             dbc.ModalHeader(dbc.ModalTitle('리더급 현황 엑셀 내보내기')),
             dbc.ModalBody([
                 html.Div(id='lx-head', className='small mb-2'),
-                html.Div('기본: 화면의 칸 (' + ' · '.join(leaders.STATUS_COLUMNS) + ')', className='small text-muted mb-3'),
+                html.Div('기본: 화면의 칸 (' + ' · '.join(leaders.DEFAULT_COLUMNS) + ')', className='small text-muted mb-3'),
                 html.Div('칸 더하기', className='fw-semibold small mb-1'),
                 dbc.Checklist(id='lx-cols', value=[], className='small ms-2 mb-3',
                               options=[{'label': v[0], 'value': k} for k, v in leaders.EXTRA_COLUMNS.items()]),
@@ -267,7 +267,7 @@ def layout(**_):
             id='ld-table', data=[], row_selectable='multi', selected_row_ids=[], page_action='none', editable=True,
             sort_action='native', filter_action='native', markdown_options={'link_target': '_self'},
             columns=[{'id': c, 'name': c, **({'editable': False} if c in leaders.COMPUTED else {})}
-                     for c in leaders.STATUS_COLUMNS]
+                     for c in leaders.DEFAULT_COLUMNS]
             + [{'id': _LINK, 'name': _LINK, 'presentation': 'markdown', 'editable': False}],
             fixed_rows={'headers': True},
             # 창 크기만큼 — 가로는 남는 폭을 다 쓰고, 세로는 창 높이에서 위쪽 머리만 뺀 만큼 (표 안에서 스크롤)
