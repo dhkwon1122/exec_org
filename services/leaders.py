@@ -646,32 +646,35 @@ _THIN = Side(style='thin', color='C9D1DE')
 _BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 
 
+_FONT_SIZE = 10
+_NARROW = 0.85  # 10pt 글자 폭 — 열 너비를 이만큼 좁힌다 (넘치면 셀에 맞춤으로 글자를 줄인다)
+
+
 def style_sheet(ws, header_row: int = 1, caps: list[int] | None = None, default_cap: int = 30,
                 text_cols=('사원번호', '사번')) -> None:
-    """엑셀 표를 보기 좋게 — 열 너비는 내용에 맞추고(머리글은 줄바꿈), 칸은 '셀에 맞춤'(넘치면 글자를 줄여 한 칸에),
-    아주 긴 글(메모·내용 등)만 줄바꿈. 짧은 값 칸은 가운데, 얇은 테두리·머리글 색·필터·틀 고정·가로 인쇄."""
+    """엑셀 표를 보기 좋게 — 글자 10pt, 열 너비는 내용에 맞추되 좁게(caps 의 0.7배까지, 머리글은 줄바꿈),
+    모든 칸은 '셀에 맞춤'(넘치면 글자를 줄여 한 칸에). 짧은 값 칸은 가운데, 얇은 테두리·머리글 색·필터·틀 고정·
+    가로 인쇄."""
     header = [c.value for c in ws[header_row]]
     rows = list(ws.iter_rows(min_row=header_row + 1))
     for i, h in enumerate(header):
         col = get_column_letter(i + 1)
         data_w = max([_text_width(r[i].value) for r in rows if i < len(r)] or [0])
-        cap = (caps[i] if caps and i < len(caps) and caps[i] else default_cap)
-        head_w = min(_text_width(h), 12)  # 긴 머리글은 두 줄로
-        natural = max(data_w, head_w, 4) + 2
-        wrap = natural > cap * 1.3  # 조금 넘치면 글자를 줄이고, 많이 넘치면 줄바꿈
+        cap = (caps[i] if caps and i < len(caps) and caps[i] else default_cap) * 0.7
+        head_w = min(_text_width(h) * _NARROW, 9)  # 긴 머리글은 두 줄로
+        natural = max(data_w * _NARROW, head_w, 4) + 1
         ws.column_dimensions[col].width = round(min(natural, cap), 1)
-        center = data_w <= 12 and not wrap
+        center = data_w <= 12
         for r in rows:
             if i >= len(r):
                 continue
             c = r[i]
-            c.border = _BORDER
-            c.alignment = Alignment(vertical='center', horizontal='center' if center else 'left',
-                                    wrap_text=wrap, shrink_to_fit=not wrap)
+            c.border, c.font = _BORDER, Font(size=_FONT_SIZE)
+            c.alignment = Alignment(vertical='center', horizontal='center' if center else 'left', shrink_to_fit=True)
             if h in text_cols:
                 c.number_format = '@'  # 텍스트 — 엑셀에서 열어 고쳐도 앞자리 0 이 지워지지 않게
     for c in ws[header_row]:
-        c.font, c.fill, c.border = Font(bold=True), _HEAD_FILL, _BORDER
+        c.font, c.fill, c.border = Font(bold=True, size=_FONT_SIZE), _HEAD_FILL, _BORDER
         c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
     ws.row_dimensions[header_row].height = 30
     if header and rows:
@@ -683,7 +686,7 @@ def style_sheet(ws, header_row: int = 1, caps: list[int] | None = None, default_
 
 
 def _sheet(wb: Workbook, title: str, header: list[str], rows: list[list], caps: list[int] | None = None):
-    """시트 하나 — caps: 열마다 최대 너비 (안 주면 30, 넘치면 셀에 맞춤·많이 넘치면 줄바꿈)."""
+    """시트 하나 — caps: 열마다 최대 너비 기준 (안 주면 30 — 실제로는 0.7배, 넘치면 셀에 맞춤)."""
     ws = wb.create_sheet(title)
     ws.append(header)
     for r in rows:
