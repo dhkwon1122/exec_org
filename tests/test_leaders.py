@@ -838,9 +838,12 @@ def test_gubun_hidden_from_saved_columns_once(tmp_path, monkeypatch):
 
 
 def test_export_style_10pt_shrink_to_fit_and_narrow(tmp_path, monkeypatch):
-    """엑셀 — 글자 10pt, 모든 칸 셀에 맞춤(줄바꿈 없음), 긴 글도 열 너비는 기준의 0.7배까지."""
-    from openpyxl import Workbook as WB
-    ws = WB().active
+    """엑셀 — 글자 10pt(맑은 고딕, 문서 기본 글꼴도 — 엑셀이 11pt 로 보이지 않게), 모든 칸 셀에 맞춤(줄바꿈 없음),
+    긴 글도 열 너비는 기준의 0.5배까지."""
+    import io
+    from openpyxl import Workbook as WB, load_workbook
+    wb = WB()
+    ws = wb.active
     ws.append(['성명', '과제명', '메모'])
     ws.append(['가리더', '아주 긴 과제 이름' * 10, 'x'])
     leaders.style_sheet(ws, caps=[30, 40, 30])
@@ -849,4 +852,9 @@ def test_export_style_10pt_shrink_to_fit_and_narrow(tmp_path, monkeypatch):
             assert c.font.size == 10
     data = ws[2]
     assert all(c.alignment.shrink_to_fit and not c.alignment.wrap_text for c in data)
-    assert ws.column_dimensions['B'].width == 28 and ws.column_dimensions['A'].width < 10
+    assert ws.column_dimensions['B'].width == 20 and ws.column_dimensions['A'].width < 8
+    buf = io.BytesIO()
+    wb.save(buf)
+    back = load_workbook(io.BytesIO(buf.getvalue()))
+    assert back._fonts[0].sz == 10 and back.active['A2'].font.name == '맑은 고딕'
+    assert back.active['F9'].font.sz == 10  # 빈 칸(표준 스타일)도 10pt
