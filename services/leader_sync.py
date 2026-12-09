@@ -310,7 +310,8 @@ def _status(sid: str, r: dict, orgs: _Orgs, deps: list[str], kind: str, task: st
         '보직구분': leader_codes.kind_from(*details[0]) if details else leader_codes.NO_POST,
         '보직상세': details[0][0] if details else '',
         '과제명': task, '보직 수행시작일': min((orgs.since(d, sid) for d in deps if orgs.since(d, sid)), default=''),
-        # 부서원 수 — 과제/파트명에 적힌 조직(맡은 조직의 3단계)의 부서원 전체 수, 3단계가 없으면 맡은 조직
+        # 부서원 수 — 과제/파트명에 적힌 조직(맡은 조직의 3단계)의 부서원 전체 수, 3단계가 없으면 맡은 조직.
+        # 명단에서는 리더 DB 에 적힌 과제/파트명(없으면 그룹·Platform) 조직으로 다시 센다 (leader_terms.row_for)
         '부서원 수': str(orgs.members(orgs.at_level(home, 3) or home)) if deps else '',
         '_order': orgs.order(home) if home else [],  # 조직코드 순 (services/leaders.py list_status 정렬)
     }
@@ -365,6 +366,7 @@ def _save_org_order(orgs: '_Orgs', people: dict) -> None:
         own = orgs.by_name.get(_s(r.get('org_code')), '')
         if own:
             keys[f'sid:{sid}'] = orgs.order(own)
+    keys.update(_member_counts(orgs))
     if not keys:
         return
     with db.SessionLocal() as s:
@@ -373,6 +375,22 @@ def _save_org_order(orgs: '_Orgs', people: dict) -> None:
         s.commit()
     from services import leaders
     leaders.clear_org_order()
+
+
+def _member_counts(orgs: '_Orgs') -> dict[str, list]:
+    """조직별 부서원 전체 수(하위 조직·조직장 포함) — 리더 DB 에 적힌 Platform·그룹·과제/파트명으로 찾게
+    'count:경로'(1·2·3단계 이름을 '>' 로) 와, 이름이 하나뿐인 조직은 'count:name:이름' 으로."""
+    out: dict[str, list] = {}
+    by_name: dict[str, list] = {}
+    for dep in orgs.nodes:
+        n = orgs.layer(dep)
+        if not 1 <= n <= 3:
+            continue
+        lv, cnt = orgs.levels(dep), [orgs.members(dep)]
+        out.setdefault('count:' + '>'.join(lv.get(i, '') for i in range(1, n + 1)), cnt)
+        by_name.setdefault(orgs.name(dep), []).append(cnt)
+    out.update({f'count:name:{k}': v[0] for k, v in by_name.items() if k and len(v) == 1})
+    return out
 
 
 def search_people(query: str, limit: int = 20) -> list[dict]:
