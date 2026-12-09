@@ -25,7 +25,7 @@
 import json
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 
@@ -52,7 +52,7 @@ def head_layer(assignment: str, layer: int) -> int:
         if rx.search(assignment or ''):
             return n
     return layer
-KINDS = ('임원/Master', 'R.Master', '보직장', '일반')  # 직책구분 (앞이 우선)
+KINDS = ('임원/Master', 'R.Master', '보직장', '일반')  # 직책구분 (앞이 우선) — DE 는 직접 지정(services/leader_terms.py)
 
 __all__ = ['SyncError', 'is_available', 'fetch_leaders', 'sync_leaders', 'LEADERSHIP_DIMS', 'EVAL_KINDS',
            'LAYER_HEADS', 'KINDS', 'rmaster_positions']
@@ -618,6 +618,179 @@ def _run(keys=None, apply: bool = True) -> dict:
             'eval_changed': eval_changed, 'leadership_changed': lead_n}
 
 
+# ── 보직·직책 기간 (services/leader_terms.py) ─────────────────────────
+
+def _prev_day(iso: str) -> str:
+    try:
+        return (date.fromisoformat(iso) - timedelta(days=1)).isoformat()
+    except ValueError:
+        return iso
+
+
+def _full_date(iso: str) -> str:
+    """'2024-03' → '2024-03-01' (스냅샷 날짜에 날이 없으면 그달 1일)."""
+    return iso + '-01' if len(iso) == 7 else iso
+
+
+def _row_levels(r: dict) -> tuple[dict[int, str], int]:
+    """스냅샷 행 하나의 조직 경로 {단계: 이름}과 단계 — 그때 이름 그대로."""
+    lv = {i: _s(r.get(k)) for i, k in enumerate(_LEVELS, start=1) if _s(r.get(k))}
+    try:
+        layer = int(float(_s(r.get('team_layer')) or 0))
+    except ValueError:
+        layer = 0
+    layer = layer or (max(lv) if lv else 0)
+    if layer:
+        lv[layer] = _own_name(r) or lv.get(layer, '')
+        lv = {k: v for k, v in lv.items() if k <= layer}
+    return lv, layer
+
+
+def _post_runs(orgs: '_Orgs') -> list[dict]:
+    """조직마다 스냅샷 이력에서 같은 사람이 이어서 직책자였던 구간 → 보직 기간.
+    다음 스냅샷에서 직책자가 바뀌거나 조직이 지워지면 그 전날로 끝, 지금도 맡고 있으면 끝 없음."""
+    out = []
+    for dep, hist in orgs.history.items():
+        cur = None
+        for r in hist:
+            d = _full_date(_iso(_date_key(r)))
+            if not d:
+                continue
+            sid, deleted = _s(r.get('researcher_id')), _s(r.get('deleted')).upper() == 'Y'
+            if cur and (deleted or sid != cur['sid']):
+                cur['end'] = _prev_day(d)
+                out.append(cur)
+                cur = None
+            if cur is None and sid and not deleted:
+                cur = {'sid': sid, 'dep': dep, 'start': d, 'end': ''}
+            if cur:
+                cur['row'] = r
+        if cur:
+            out.append(cur)
+    for x in out:
+        r = x.pop('row')
+        lv, layer = _row_levels(r)
+        x.update({'title': _s(r.get('assignment_name')), 'org': _own_name(r), 'levels': lv, 'layer': layer,
+                  'name': _s(r.get('name')), 'work_type': _s(r.get('work_type')),
+                  'order': orgs.order(x['dep']) if x['dep'] in orgs.nodes else []})
+    return out
+
+
+def _exec_runs(engine) -> list[dict]:
+    """researchers 의 달마다 직급(CL)이 임원 직급(EXEC_ORG_POSITIONS)이었던 이어진 달 → '임원/Master' 직책 기간.
+    표의 가장 최근 달까지 이어지면 끝 없음."""
+    t = _table(engine, 'researchers')
+    if t is None:
+        return []
+    canon = _canonical_positions()
+    months: dict[str, set] = {}
+    names: dict[str, str] = {}
+    latest = (0, 0)
+    for r in _rows(engine, select(*_cols(t, 'researcher_id', 'name', 'position', 'valid_year', 'valid_month'))):
+        ym = _ym(r)
+        latest = max(latest, ym)
+        if _s(r.get('position')).lower() in canon and ym != (0, 0):
+            sid = _s(r.get('researcher_id'))
+            months.setdefault(sid, set()).add(ym)
+            names[sid] = _s(r.get('name')) or names.get(sid, '')
+    out = []
+    for sid, ms in months.items():
+        run = []
+        for ym in sorted(ms):
+            if run and (ym[0] * 12 + ym[1]) - (run[-1][0] * 12 + run[-1][1]) > 1:
+                out.append((sid, run))
+                run = []
+            run.append(ym)
+        if run:
+            out.append((sid, run))
+    res = []
+    for sid, run in out:
+        (y0, m0), (y1, m1) = run[0], run[-1]
+        nxt = date(y1 + (m1 == 12), m1 % 12 + 1, 1)
+        res.append({'sid': sid, 'name': names.get(sid, ''), 'title': '임원/Master', 'start': f'{y0:04d}-{m0:02d}-01',
+                    'end': '' if (y1, m1) >= latest else (nxt - timedelta(days=1)).isoformat()})
+    return res
+
+
+def _overlaps(a: dict, b) -> bool:
+    return (not a['end'] or not b.start or a['end'] >= b.start) and (not b.end or not a['start'] or b.end >= a['start'])
+
+
+def sync_terms(engine=None) -> dict:
+    """People in SAIT 이력으로 보직·직책 기간을 다시 만든다 — 불러온 기간(source='sait')은 지우고 새로, 사람이 고친 기간과
+    직접 넣은 기간은 그대로 (그것과 겹치는 같은 조직·같은 직책의 불러온 기간은 넣지 않는다). 이 앱에 없는 지난 직책자는
+    '지난 리더'로 만든다(기록·기간 추적용) — 지금 맡고 있는데 이 앱에 없는 사람은 불러오기 제안에서 고를 때 들어온다. 리더급에서 뺀 사번(LeaderExclusion)은 건너뛴다.
+    → {'posts': n, 'titles': n, 'people_added': n}"""
+    from services.db import LeaderTerm
+    from services.leaders import _loads
+    if engine is None:
+        with _people_db() as e:
+            return sync_terms(e)
+    orgs = _Orgs(engine)
+    posts, titles = _post_runs(orgs), _exec_runs(engine)
+    n_posts = n_titles = added = 0
+    with db.SessionLocal() as s:
+        excluded = set(s.scalars(select(LeaderExclusion.source_id)))
+        by_sid = {p.source_id: p for p in s.scalars(select(Person)) if p.source_id}
+        carry: dict[tuple, dict] = {}  # 값만 고친 불러온 기간 → 다시 만든 같은 기간에 값을 옮긴다
+        for t in s.scalars(select(LeaderTerm).where(LeaderTerm.source == 'sait', LeaderTerm.edited.is_(False))):
+            vals = {k: v for k, v in _loads(t.values).items() if k != '_sait'}
+            if vals:
+                carry[(t.person_id, t.kind, t.dep_id or t.title or '', t.start or '')] = vals
+            s.delete(t)
+        s.flush()
+        keep: dict[int, list] = {}
+        for t in s.scalars(select(LeaderTerm)):
+            keep.setdefault(t.person_id, []).append(t)
+
+        def person(sid, name, current):
+            """지금 맡고 있는데 이 앱에 없는 사람은 만들지 않는다 — 불러오기 제안에서 고른 사람만 들어오게."""
+            nonlocal added
+            p = by_sid.get(sid)
+            if p is None and current:
+                return None
+            if p is None:
+                p = Person(name=name or sid, role='leader', source_id=sid, hr_state='former', active=True)
+                s.add(p)
+                s.flush()
+                by_sid[sid] = p
+                added += 1
+            return p
+        for x in posts:
+            if x['sid'] in excluded:
+                continue
+            p = person(x['sid'], x['name'], not x['end'])
+            if p is None:
+                continue
+            if any(t.kind == '보직' and (t.dep_id == x['dep'] or (not t.dep_id and t.org == x['org'])) and _overlaps(x, t)
+                   for t in keep.get(p.id, [])):
+                continue
+            vals = dict(carry.get((p.id, '보직', x['dep'] or '', x['start'] or ''), {}))
+            if x['work_type']:
+                vals['_sait'] = {'구분': x['work_type']}
+            if x['order'] and not vals.get('_order'):
+                vals['_order'] = x['order']
+            s.add(LeaderTerm(person_id=p.id, kind='보직', title=x['title'], dep_id=x['dep'], org=x['org'],
+                             org_levels=json.dumps({str(k): v for k, v in x['levels'].items()}, ensure_ascii=False),
+                             layer=x['layer'], start=x['start'], end=x['end'], source='sait',
+                             values=json.dumps(vals, ensure_ascii=False) if vals else ''))
+            n_posts += 1
+        for x in titles:
+            if x['sid'] in excluded:
+                continue
+            p = person(x['sid'], x['name'], not x['end'])
+            if p is None:
+                continue
+            if any(t.kind == '직책' and t.title == x['title'] and _overlaps(x, t) for t in keep.get(p.id, [])):
+                continue
+            tv = carry.get((p.id, '직책', x['title'], x['start'] or ''))
+            s.add(LeaderTerm(person_id=p.id, kind='직책', title=x['title'], start=x['start'], end=x['end'],
+                             source='sait', values=json.dumps(tv, ensure_ascii=False) if tv else ''))
+            n_titles += 1
+        s.commit()
+    return {'posts': n_posts, 'titles': n_titles, 'people_added': added}
+
+
 def plan_leaders() -> dict:
     """불러올 내용을 '제안'만 — DB 는 그대로. People in SAIT 를 못 읽으면 SyncError."""
     return _run(apply=False)
@@ -633,11 +806,25 @@ def _keep_version(res: dict, by: str = '') -> dict:
     return {**res, 'version': v['valid_date'] if v else ''}
 
 
+def _with_terms(res: dict) -> dict:
+    """반영 뒤 보직·직책 기간도 다시 (실패해도 불러오기는 그대로). 처음이면 지금 명단의 R.Master·직접 넣은 리더·
+    손으로 넣은 칸도 기간으로 옮긴다."""
+    from services import leader_terms
+    first = not leader_terms.has_terms()
+    try:
+        terms = sync_terms()
+        if first:
+            terms['seeded'] = leader_terms.seed_from_current(merge=True)
+        return {**res, 'terms': terms}
+    except SyncError as e:
+        return {**res, 'terms': {'error': str(e)}}
+
+
 def apply_leaders(keys, by: str = '') -> dict:
     """plan_leaders 의 제안 중 keys 로 고른 것만 반영 (그 사이 바뀐 것은 지금 값으로 다시 맞춰 고른 것만)."""
-    return _keep_version(_run(list(keys or []), apply=True), by)
+    return _keep_version(_with_terms(_run(list(keys or []), apply=True)), by)
 
 
 def sync_leaders() -> dict:
     """제안을 모두 반영 (테스트·스크립트용)."""
-    return _keep_version(_run(None, apply=True))
+    return _keep_version(_with_terms(_run(None, apply=True)))

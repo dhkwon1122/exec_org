@@ -3,10 +3,11 @@
 import io
 import json
 import re
+import unicodedata
 from datetime import date
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 
@@ -18,12 +19,12 @@ OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (�
 # 리더급 현황 칸 — 불러온 값(Person.leader_info, services/leader_sync.py)에 화면에서 고친 값(leader_manual)을 덮는다
 STATUS_COLUMNS = ['사원번호', 'Platform', '그룹', '부서명', '과제/파트명', '성명', 'CL', 'Knox ID', '구분', '직책구분',
                   '보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', '과제구분', '과제명', '보직 수행시작일', '보직 수행기간',
-                  '부서원 수']
-KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', '보직장', '일반'])}
+                  '부서원 수', '직책 수행시작일', '직책 수행기간']
+KIND_ORDER = {k: i for i, k in enumerate(['임원/Master', 'R.Master', 'DE', '보직장', '일반'])}
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
 # 계산하는 칸 — 고칠 수 없다 (보직 수행시작일을 고치면 따라 바뀐다)
-COMPUTED = ('보직 수행기간',)
+COMPUTED = ('보직 수행기간', '직책 수행기간')
 
 
 # ── 보이는 칸 (오늘 기준) — 기본 칸을 숨기거나 칸을 더한다. 기준일 버전은 저마다 칸 목록을 가진다(leader_versions) ──
@@ -68,10 +69,15 @@ def set_live_order(ids: list[int]) -> None:
         json.dump({'order': [int(i) for i in ids]}, f)
 
 
-def move(person_ids, up: bool) -> None:
-    """오늘 기준 명단에서 고른 사람을 한 칸 위/아래로 — 지금 보이는 순서 전체를 기억한다(새로 들어온 사람은 맨 아래)."""
+def move(person_ids, up: bool, day: str | None = None) -> None:
+    """명단에서 고른 사람을 한 칸 위/아래로 — 그 기준일(비면 오늘)에 보이는 순서 전체를 기억한다(새로 들어온 사람은
+    맨 아래). 순서는 기준일과 상관없이 하나."""
+    from services import leader_terms
     from services.leader_versions import move_keys
-    keys = [str(r['id']) for r in list_status(include_former=True)]
+    leader_terms.ensure()
+    keys = [str(r['id']) for r in leader_terms.roster(day, include_former=True)]
+    known = live_order()
+    keys += [str(i) for i in known if str(i) not in keys]  # 그날 명단에 없는 사람의 자리도 지킨다
     set_live_order([int(k) for k in move_keys(keys, person_ids, up)])
 
 
@@ -164,8 +170,9 @@ def rename_column(old: str, new: str) -> str:
                 p.leader_manual = json.dumps(m, ensure_ascii=False)
         s.commit()
     set_live_columns([new if c == old else c for c in live_columns()])
-    from services import leader_versions
+    from services import leader_terms, leader_versions
     leader_versions.rename_in_versions(old, new)
+    leader_terms.rename_value(old, new)
     return new
 
 
@@ -231,13 +238,18 @@ def _status_of(p: Person) -> tuple[dict, set]:
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
 
 
-def list_status(query: str = '', include_former: bool = False) -> list[dict]:
+def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:
     """리더급 현황 — 리더 + 지금 임원. 행마다 STATUS_COLUMNS 칸과 id·role·former·edited(고친 칸).
+    오늘 맡은 보직·직책 기간이 있는 사람은 그 기간으로 계산한 칸(leader_terms.roster_row)으로 — raw 면 사람에게 붙은 값만.
     조직코드 순(맡은 조직, 없으면 소속 조직의 팀/리더 참조 조직코드), 한 조직 안에서는 보직장 먼저 → 직책구분 → 성명.
     조직을 모르는 임원은 맨 위, 그 밖의 사람은 맨 아래."""
     words = [w.lower() for w in store.search_terms(query or '')]
     with db.SessionLocal() as s:
         people = list(s.scalars(select(Person).where(Person.active.is_(True) | (Person.role == 'leader'))))
+    today = {}
+    if not raw:
+        from services import leader_terms
+        today = {r['id']: r for r in leader_terms.roster(date.today().isoformat())}
     out = []
     for p in people:
         leader = p.role == 'leader'
@@ -247,7 +259,11 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
         if leader and former and not include_former:
             continue
         row, edited = _status_of(p)
-        if words and not all(any(w in v.lower() for v in row.values()) or w in (p.note or '').lower() for w in words):
+        if p.id in today:
+            row = {c: v for c, v in today[p.id].items() if c not in _META and not c.startswith('_')}
+            edited = set(today[p.id]['edited'])
+        if words and not all(any(w in str(v).lower() for v in row.values()) or w in (p.note or '').lower()
+                             for w in words):
             continue
         out.append({**row, 'id': p.id, 'role': p.role or '', 'former': former, 'edited': sorted(edited),
                     '_order': _loads(p.leader_info).get('_order') or []})
@@ -264,7 +280,19 @@ def list_status(query: str = '', include_former: bool = False) -> list[dict]:
 
 
 def save_status(person_id: int, column: str, value: str) -> None:
-    """현황 칸 하나를 고친다 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
+    """현황 칸 하나를 고친다 (오늘 기준) — 그 사람이 오늘 맡은 보직·직책 기간이 있으면 사람 칸(사번·성명·CL 등) 말고는
+    그 기간에 (services/leader_terms.set_cell), 없으면 사람에게. 엑셀 올리기 등 오늘 명단을 고치는 곳이 모두 이리로."""
+    from services import leader_terms
+    if column not in leader_terms.PERSON_COLS and leader_terms.covering(person_id):
+        if column not in STATUS_COLUMNS and column not in custom_columns():
+            raise ValueError(f'없는 칸입니다: {column}')
+        leader_terms.set_cell(None, person_id, column, value)
+        return
+    save_person_status(person_id, column, value)
+
+
+def save_person_status(person_id: int, column: str, value: str) -> None:
+    """현황 칸 하나를 사람에게 — 불러온 값과 같아지면 고친 표시를 지운다. 불러오기를 다시 해도 고친 값이 앞선다."""
     if column not in STATUS_COLUMNS and column not in custom_columns():
         raise ValueError(f'없는 칸입니다: {column}')
     if column in COMPUTED:
@@ -509,22 +537,61 @@ def is_leader(person_id: int) -> bool:
 _HEAD_FILL = PatternFill('solid', fgColor='E8EEF7')
 
 
-def _sheet(wb: Workbook, title: str, header: list[str], rows: list[list], widths: list[int] | None = None):
+def _text_width(v) -> float:
+    """엑셀 열 너비 단위로 본 글자 폭 — 한글·한자는 2칸, 나머지는 1.1칸. 여러 줄이면 가장 긴 줄."""
+    if v is None or v == '':
+        return 0
+    return max(sum(2 if unicodedata.east_asian_width(ch) in 'WF' else 1.1 for ch in line)
+               for line in str(v).splitlines() or [''])
+
+
+_THIN = Side(style='thin', color='C9D1DE')
+_BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
+
+
+def style_sheet(ws, header_row: int = 1, caps: list[int] | None = None, default_cap: int = 30,
+                text_cols=('사원번호', '사번')) -> None:
+    """엑셀 표를 보기 좋게 — 열 너비는 내용에 맞추고(머리글은 줄바꿈), 칸은 '셀에 맞춤'(넘치면 글자를 줄여 한 칸에),
+    아주 긴 글(메모·내용 등)만 줄바꿈. 짧은 값 칸은 가운데, 얇은 테두리·머리글 색·필터·틀 고정·가로 인쇄."""
+    header = [c.value for c in ws[header_row]]
+    rows = list(ws.iter_rows(min_row=header_row + 1))
+    for i, h in enumerate(header):
+        col = get_column_letter(i + 1)
+        data_w = max([_text_width(r[i].value) for r in rows if i < len(r)] or [0])
+        cap = (caps[i] if caps and i < len(caps) and caps[i] else default_cap)
+        head_w = min(_text_width(h), 12)  # 긴 머리글은 두 줄로
+        natural = max(data_w, head_w, 4) + 2
+        wrap = natural > cap * 1.3  # 조금 넘치면 글자를 줄이고, 많이 넘치면 줄바꿈
+        ws.column_dimensions[col].width = round(min(natural, cap), 1)
+        center = data_w <= 12 and not wrap
+        for r in rows:
+            if i >= len(r):
+                continue
+            c = r[i]
+            c.border = _BORDER
+            c.alignment = Alignment(vertical='center', horizontal='center' if center else 'left',
+                                    wrap_text=wrap, shrink_to_fit=not wrap)
+            if h in text_cols:
+                c.number_format = '@'  # 텍스트 — 엑셀에서 열어 고쳐도 앞자리 0 이 지워지지 않게
+    for c in ws[header_row]:
+        c.font, c.fill, c.border = Font(bold=True), _HEAD_FILL, _BORDER
+        c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    ws.row_dimensions[header_row].height = 30
+    if header and rows:
+        ws.auto_filter.ref = f'A{header_row}:{get_column_letter(len(header))}{header_row + len(rows)}'
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = f'{header_row}:{header_row}'
+
+
+def _sheet(wb: Workbook, title: str, header: list[str], rows: list[list], caps: list[int] | None = None):
+    """시트 하나 — caps: 열마다 최대 너비 (안 주면 30, 넘치면 셀에 맞춤·많이 넘치면 줄바꿈)."""
     ws = wb.create_sheet(title)
     ws.append(header)
-    for c in ws[1]:
-        c.font, c.fill = Font(bold=True), _HEAD_FILL
-        c.alignment = Alignment(horizontal='center', vertical='center')
     for r in rows:
         ws.append(['' if v is None else v for v in r])
-    for i, w in enumerate(widths or [], start=1):
-        ws.column_dimensions[get_column_letter(i)].width = w
-    sid_cols = {i for i, h in enumerate(header) if h in ('사원번호', '사번')}
-    for row in ws.iter_rows(min_row=2):
-        for i, c in enumerate(row):
-            c.alignment = Alignment(vertical='top', wrap_text=True)
-            if i in sid_cols:
-                c.number_format = '@'  # 텍스트 — 엑셀에서 열어 고쳐도 앞자리 0 이 지워지지 않게
+    style_sheet(ws, caps=caps)
     ws.freeze_panes = 'B2'
     return ws
 
@@ -541,7 +608,6 @@ EXTRA_COLUMNS = {
 }
 EXTRA_SHEETS = {'career': '경력·발령 (시트)', 'evals': '평가 이력 (시트)', 'leadership': '리더십진단 상세 (시트)',
                 'history': '최근 기록 (시트, 사람마다 20건)'}
-_STATUS_WIDTHS = [10, 14, 16, 16, 18, 9, 7, 12, 8, 11, 7, 11, 9, 10, 9, 24, 13, 10, 9]
 
 
 def export_filename(today: date | str | None = None) -> str:
@@ -555,12 +621,11 @@ def _is_past_day(day: str | None) -> bool:
 
 
 def export_rows(day: str | None = None, include_former: bool = False) -> tuple[list[dict], list[str]]:
-    """내보낼 (줄, 칸) — 오늘(또는 비었으면) 지금 명단, 다른 기준일이면 그날 버전(없으면 그 전 버전) 명단·칸."""
-    if not _is_past_day(day):
-        return list_status(include_former=include_former), live_columns()
-    from services import leader_versions  # leader_versions 가 이 모듈을 가져다 쓴다
-    rows, _ = leader_versions.rows_for(day)
-    return ([{**r, 'id': r.get('person_id'), 'former': False} for r in rows], leader_versions.columns_for(day))
+    """내보낼 (줄, 칸) — 그 기준일(비면 오늘) 명단(보직·직책 기간으로 계산)과 그날 칸."""
+    from services import leader_terms, leader_versions  # 두 모듈이 이 모듈을 가져다 쓴다
+    leader_terms.ensure()
+    rows = leader_terms.roster(day, include_former=include_former)
+    return rows, (live_columns() if not _is_past_day(day) else leader_versions.columns_for(day))
 
 
 def export_xlsx(options: list[str] | None = None, include_former: bool = False, records: int = 20,
@@ -592,19 +657,19 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
     _sheet(wb, '리더급 현황', header,
            [[r.get(c, '') for c in shown] + [extra_value(r, k) for _, k in extra]
             + (['지난 리더' if r['former'] else ''] if include_former else []) for r in rows],
-           [dict(zip(STATUS_COLUMNS, _STATUS_WIDTHS)).get(c, 14) for c in shown] + [12] * (len(header) - len(shown)))
+           [40 if c in ('과제명', '과제/파트명') else 30 for c in shown] + [30] * (len(header) - len(shown)))
     if 'career' in options:
         _sheet(wb, '경력·발령', ['성명', '사원번호', '구분', '날짜', '직급', '조직', '발령', '직책'],
                [[r['성명'], r['사원번호'], c['kind'], c['date'], c['position'], c['org'], c['title'], c['assignment']]
-                for r in rows if r.get('id') for c in store.list_career(r['id'])], [10, 11, 9, 11, 10, 30, 24, 14])
+                for r in rows if r.get('id') for c in store.list_career(r['id'])], [14, 12, 10, 12, 12, 36, 30, 20])
     if 'evals' in options:
         _sheet(wb, '평가 이력', ['성명', '사원번호', '연도', '종류', '등급', '메모'],
                [[r['성명'], r['사원번호'], e['year'], e['kind'], e['grade'], e['note']]
-                for r in rows if r.get('id') for e in profile.list_evaluations(r['id'])], [10, 11, 7, 14, 8, 40])
+                for r in rows if r.get('id') for e in profile.list_evaluations(r['id'])], [14, 12, 8, 16, 10, 50])
     if 'leadership' in options:
         _sheet(wb, '리더십진단', ['성명', '사원번호', '연도', '평가자', *LEADERSHIP_DIMS, '평균(저해행동 제외)'],
                [[r['성명'], r['사원번호'], x['year'], x['group'], *[x['scores'].get(d) for d in LEADERSHIP_DIMS], x['avg']]
-                for r in rows if r.get('id') for x in leadership(r['id'])], [10, 11, 7, 9] + [9] * len(LEADERSHIP_DIMS) + [12])
+                for r in rows if r.get('id') for x in leadership(r['id'])], None)
     if 'history' in options:
         hist = []
         for r in rows:
@@ -612,7 +677,7 @@ def export_xlsx(options: list[str] | None = None, include_former: bool = False, 
                 hist.append([r['성명'], r['사원번호'], h['occurred_at'][:10], h['entry_type'], h['title'] or '',
                              h['summary'] or h['content'][:500], h.get('task_title') or ''])
         _sheet(wb, '최근 기록', ['성명', '사원번호', '날짜', '유형', '제목', '요약·내용', '업무'], hist,
-               [10, 11, 11, 8, 30, 60, 24])
+               [14, 12, 12, 10, 36, 60, 30])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
