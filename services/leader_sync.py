@@ -9,7 +9,8 @@
 현황 칸
 - Platform·그룹·과제/파트명 = 조직 1·2·3단계 이름 (보직장은 맡은 조직, 아니면 자기 소속 org_code 의 조직 — upper_dep_id 로
   올라가며), 구분 = 그 조직의 구분(work_type), 부서명·CL·Knox ID = researchers
-- 직책구분 = 1. 임원/Master(EXEC_ORG_POSITIONS) → 2. DE/R.Master → 3. 일반 순으로 처음 맞는 것
+- 직책구분 = 1. 임원/Master(EXEC_ORG_POSITIONS) → 3. Research Master(R.Master 직급) → 9. 일반 순으로 처음 맞는 것
+  (2. Distinguished Engineer 는 직접 지정)
 - 보직구분·보직상세 = 맡은 조직의 직책명(assignment_name)과 단계로 (services/leader_codes.py)
 - 과제명 = 지금 투입 중인 과제(tasks — 시작일 ≤ 오늘 ≤ 해제일, 투입률 높은 순)
 - 보직 수행시작일 = 맡은 조직의 스냅샷 이력에서 지금까지 이어서 직책자였던 첫 날짜
@@ -51,8 +52,8 @@ def head_layer(assignment: str, layer: int) -> int:
         if rx.search(assignment or ''):
             return n
     return layer
-# 직책구분 (앞이 우선): 임원 직급 → 1. 임원/Master, R.Master 직급 → 2. DE/R.Master, 그 밖(보직장 포함) → 3. 일반
-KINDS = (leader_codes.EXEC, leader_codes.DE_RMASTER, leader_codes.GENERAL, leader_codes.GENERAL)
+# 직책구분 (앞이 우선): 임원 직급 → 1. 임원/Master, R.Master 직급 → 3. Research Master, 그 밖(보직장 포함) → 9. 일반
+KINDS = (leader_codes.EXEC, leader_codes.RMASTER, leader_codes.GENERAL, leader_codes.GENERAL)
 
 __all__ = ['SyncError', 'is_available', 'fetch_leaders', 'sync_leaders', 'LEADERSHIP_DIMS', 'EVAL_KINDS',
            'KINDS', 'rmaster_positions']

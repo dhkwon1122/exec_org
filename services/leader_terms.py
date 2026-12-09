@@ -3,7 +3,7 @@
 - 보직: 조직과 연동 — 맡은 조직(dep_id·이름·조직 경로 Platform/그룹/과제·파트)과 직책명(플랫폼장·그룹장·PL·PM·파트장…),
   시작일~종료일. 기준일 표의 Platform·그룹·과제/파트명, 보직구분·보직상세(services/leader_codes.py — 직책명으로 정하고
   고칠 수 있다), 보직 수행시작일·기간.
-- 직책: 1. 임원/Master(People in SAIT 의 직급 CL 로) · 2. DE/R.Master(직접 지정) — 직책구분, 직책 수행시작일·기간.
+- 직책: 1. 임원/Master(People in SAIT 의 직급 CL 로) · 2. Distinguished Engineer · 3. Research Master(R.Master 직급 또는 직접 지정) — 직책구분, 직책 수행시작일·기간.
   목록에 없는 말도 적은 그대로 (주관식).
 - 기준일 명단 = 그날(시작일 ≤ 기준일 ≤ 종료일) 걸친 보직이나 직책이 있는 사람.
 - 과제구분·과제명·구분·더한 칸처럼 손으로 넣는 칸은 기간마다(values) — 같은 사람도 보직이 바뀌면 값이 따로.
@@ -21,12 +21,12 @@ from sqlalchemy import select
 
 from services import db, leaders
 from services.db import LeaderTerm, Person
-from services.leader_codes import (DE_RMASTER, EXEC, GENERAL, NO_POST, detail_from, kind_from, norm_detail,
+from services.leader_codes import (DE, EXEC, GENERAL, NO_POST, RMASTER, detail_from, kind_from, norm_detail,
                                    norm_kind, norm_title, rank)
 
 POST, TITLE = '보직', '직책'
 KINDS = (POST, TITLE)
-TITLE_ORDER = [EXEC, DE_RMASTER]  # 직책구분 (앞이 우선) — 그 밖(주관식)은 그 뒤, 3. 일반은 맨 뒤
+TITLE_ORDER = [EXEC, DE, RMASTER]  # 직책구분 (앞이 우선) — 그 밖(주관식)은 그 뒤, 9. 일반은 맨 뒤
 TITLES = TITLE_ORDER + [GENERAL]
 CODE_COLS = ('직책구분', '보직구분', '보직상세')  # 기간으로 정하지만 표에서 고칠 수 있는 칸
 ORG_COLS = ('Platform', '그룹', '과제/파트명')  # 보직의 조직 경로 1·2·3단계
@@ -82,13 +82,13 @@ def post_detail(t: dict) -> str:
 def post_kind(t: dict) -> str:
     """보직 기간의 보직구분 — 고친 값, 없으면 보직상세 코드(십의 자리), 그것도 아니면 직책명·조직 단계로."""
     if t['values'].get('보직구분'):
-        return t['values']['보직구분']
+        return norm_kind(t['values']['보직구분'])  # 예전 이름으로 저장한 코드 값도 지금 이름으로
     layer = t['layer'] or 0
     return kind_from(post_detail(t)) or kind_from(detail_from(t['title'], layer), layer)  # 주관식 상세면 직책명으로
 
 
 def _title_rank(title: str) -> tuple:
-    return (rank(title, 2.5), title)  # 1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반
+    return (rank(title, 3.5), title)  # 1. 임원/Master → 2. DE → 3. Research Master → 주관식 → 9. 일반
 
 
 # ── 기간 읽고 쓰기 ──────────────────────────────────────────────────
@@ -133,7 +133,7 @@ def _ensure() -> None:
 
 
 def migrate_titles() -> None:
-    """예전 직책 이름(임원/Master·R.Master·DE·일반)을 코드 값(1. 임원/Master·2. DE/R.Master·3. 일반)으로."""
+    """예전 직책 이름(임원/Master·R.Master·DE·일반)과 예전 코드 값(2. DE/R.Master·3. 일반)을 지금 코드 값으로."""
     with db.SessionLocal() as s:
         odd = list(s.scalars(select(LeaderTerm).where(LeaderTerm.kind == TITLE, LeaderTerm.title.not_in(TITLES))))
         changed = False
@@ -247,7 +247,7 @@ def delete_term(term_id: int) -> None:
 
 
 def covering(person_id: int, day: str | None = None) -> list[dict]:
-    """그날 걸친 기간 — 보직(큰 보직 먼저) 다음 직책(1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반)."""
+    """그날 걸친 기간 — 보직(큰 보직 먼저) 다음 직책(1. 임원/Master → 2. DE → 3. Research Master → 주관식 → 9. 일반)."""
     d = _day(day)
     ts = [t for t in terms_of(person_id) if covers(t, d)]
     posts = sorted((t for t in ts if t['kind'] == POST),
@@ -358,6 +358,10 @@ def row_for(p: Person, terms: list[dict], day: str) -> dict | None:
             row[c] = v
             if c in t['values'] and str(v) != str(sait.get(c, '')):
                 edited.add(c)
+        for c in t['values'].get('_blank') or []:  # 화면에서 비운 칸 — 불러온 값·다른 기간 값 대신 빈 값
+            if row.get(c):
+                edited.add(c)
+            row[c] = ''
     if posts and posts[0]['source'] == 'sait' and posts[0]['edited']:
         edited.add('보직 수행시작일')
     return {**row, 'id': p.id, 'role': p.role or '', 'former': False, 'edited': sorted(edited),
@@ -475,12 +479,19 @@ def set_cell(day: str | None, person_id: int, column: str, value: str) -> None:
     if not ts:
         leaders.save_person_status(person_id, column, value)
         return
-    main = ts[0]
+    main = ts[0]  # 맨 앞 기간 — 명단 줄에서 값이 가장 앞서는 기간 (row_for)
     vals = dict(main['values'])
+    blank = [c for c in vals.get('_blank') or [] if c != column]
     if value:
         vals[column] = value
     else:
         vals.pop(column, None)
+        if column not in ORG_COLS:  # 비우면 빈 값으로 (불러온 값·다른 기간 값이 다시 나오지 않게) — 조직 칸은 조직으로
+            blank.append(column)
+    if blank:
+        vals['_blank'] = blank
+    else:
+        vals.pop('_blank', None)
     update_term(main['id'], values=vals)
 
 

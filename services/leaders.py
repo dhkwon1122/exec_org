@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from services import db, profile, store
 from services.db import Person, PersonLeadership
-from services.leader_codes import EXEC, GENERAL, NO_POST, detail_rank, norm_title, rank
+from services.leader_codes import EXEC, GENERAL, NO_POST, detail_rank, norm_kind, norm_title, rank
 from services.leader_sync import LEADERSHIP_DIMS
 
 OTHERS = '타인평균'  # 리더십진단 요약에 쓰는 평가자 그룹 (동료+상사+부서원 평균)
@@ -282,6 +282,7 @@ def _status_of(p: Person) -> tuple[dict, set]:
     if p.role != 'leader' and p.exec_manual and '직책구분' not in manual:  # 직접 임원으로 올림 — 원천은 아직 리더
         row['직책구분'] = EXEC
     row['직책구분'] = norm_title(row['직책구분']) or GENERAL
+    row['보직구분'] = norm_kind(row['보직구분']) or NO_POST  # 예전 이름으로 저장한 코드 값도 지금 이름으로
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
     return row, {c for c in manual if c not in COMPUTED and not c.startswith('_')}
@@ -334,7 +335,7 @@ def sort_key(r: dict) -> tuple:
     order = r.get('_order') or []
     group = 0 if order else (-1 if r.get('직책구분') == EXEC else 1)
     return (r.get('former', False), group, order, detail_rank(r.get('보직상세'), r.get('보직구분')),
-            rank(r.get('직책구분'), 2.5), r.get('성명', ''))
+            rank(r.get('직책구분'), 3.5), r.get('성명', ''))
 
 
 def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:
