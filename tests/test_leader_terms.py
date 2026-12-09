@@ -216,3 +216,20 @@ def test_roster_sorted_by_org_code_then_post_detail():
         s.get(Person, ppl['라없음']).leader_info = json.dumps({'_order': team})
         s.commit()
     assert _names('2026-06-01') == ['마타조직', '나팀장', '다PL', '가PM', '라없음']
+
+
+def test_org_order_follows_latest_org_codes(env):
+    """Researcher-board 는 저장할 때마다 조직코드를 다시 매긴다 — 기간에 남긴 옛 열쇠가 아니라 마지막으로 불러온
+    조직코드로 정렬 (고쳐서 그대로 두는 기간·직접 넣은 보직·보직 없는 사람 모두)."""
+    leader_sync.sync_leaders()
+    today = date.today().isoformat()
+    assert [n for n in _names(today) if n in ('박팀장', '정그룹')] == ['박팀장', '정그룹']  # 1010 < 2000
+    jung = next(r for r in lt.roster(today) if r['성명'] == '정그룹')
+    for t in lt.terms_of(jung['id']):  # 고쳐 둔 기간 — 다시 불러와도 그대로 (옛 열쇠를 품고 있음)
+        if t['kind'] == lt.POST:
+            lt.update_term(t['id'], note='확인')
+            lt.update_term(t['id'], start=t['start'])
+    renum = [r[:5] + (('0500',) if r[6] in ('D-S', 'D-S1') else (r[5],)) + r[6:] for r in TEAM]  # 반도체 쪽을 앞으로
+    _team(env, renum)
+    leader_sync.sync_leaders()
+    assert [n for n in _names(today) if n in ('박팀장', '정그룹')] == ['정그룹', '박팀장']

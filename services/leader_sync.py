@@ -330,7 +330,32 @@ def fetch_leaders(engine=None) -> list[dict]:
                                     if _s(r.get('org_code')) in orgs.by_name else ''),
                     **{f: _s(r.get(f)) for f in HR_FIELDS if f != 'education'}, 'education': edu.get(sid, ''),
                     'status': {**_status(sid, r, orgs, deps, kind, tasks.get(sid, '')), '성명': name}})
+    _save_org_order(orgs, people)
     return sorted(out, key=lambda x: (x['org_path'], x['name']))
+
+
+def _save_org_order(orgs: '_Orgs', people: dict) -> None:
+    """지금 조직코드 순 열쇠를 앱 DB 에 (services/db.py LeaderOrgOrder) — 명단을 그릴 때 이걸로 정렬한다."""
+    from services.db import LeaderOrgOrder
+    keys: dict[str, list] = {}
+    for dep, r in orgs.nodes.items():
+        k = orgs.order(dep)
+        keys[f'dep:{dep}'] = k
+        for name in (orgs.name(dep), _s(r.get('org_name_wd'))):
+            if name:
+                keys.setdefault(f'name:{name}', k)
+    for sid, r in people.items():
+        own = orgs.by_name.get(_s(r.get('org_code')), '')
+        if own:
+            keys[f'sid:{sid}'] = orgs.order(own)
+    if not keys:
+        return
+    with db.SessionLocal() as s:
+        s.query(LeaderOrgOrder).delete()
+        s.add_all(LeaderOrgOrder(key=k[:250], order=json.dumps(v, ensure_ascii=False)) for k, v in keys.items())
+        s.commit()
+    from services import leaders
+    leaders.clear_org_order()
 
 
 def search_people(query: str, limit: int = 20) -> list[dict]:
