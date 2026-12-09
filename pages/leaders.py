@@ -1,4 +1,4 @@
-"""리더급 현황 — 보직장·R.Master(People in SAIT 에서 불러옴, services/leader_sync.py)와 지금 임원, 직접 추가한 리더.
+"""리더급 현황 — 보직장·DE/R.Master(People in SAIT 에서 불러옴, services/leader_sync.py)와 지금 임원, 직접 추가한 리더.
 표 칸은 services/leaders.py STATUS_COLUMNS. 칸을 고치면 저장되고 불러오기를 다시 해도 유지된다(과제구분 등).
 '상세'를 누르면 임원과 같은 화면(/people/<id>)에서 기록·경력·평가·리더십진단을 본다.
 엑셀 내보내기는 늘 전체 명단 — 화면의 칸이 기본, 칸·시트를 골라 더해 내려받거나 메일에 첨부한다."""
@@ -10,7 +10,7 @@ import dash_bootstrap_components as dbc
 from dash import ALL, MATCH, Input, Output, Patch, State, callback, ctx, dash_table, dcc, html, no_update
 
 from components import change_review, ui
-from services import auth, leader_sync, leader_terms, leader_versions, leaders
+from services import auth, leader_codes, leader_sync, leader_terms, leader_versions, leaders
 
 dash.register_page(__name__, path='/leaders', name='리더', title='업무 기록 · 리더')
 
@@ -23,7 +23,7 @@ _PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에
 
 def layout(**_):
     return html.Div(className='page-wide', children=[
-        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·R.Master·DE — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
+        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE/R.Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
         dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
@@ -41,18 +41,23 @@ def layout(**_):
                                title='이 기준일부터 맡은 보직(조직장) 기간을 더합니다 — 조직·직책명은 표에서 적기'),
                     dbc.Button([html.I(className='bi bi-plus-lg me-1'), '직책'], id='le-add-title', size='sm',
                                color='secondary', outline=True, className='me-1',
-                               title='이 기준일부터 맡은 직책(R.Master · DE) 기간을 더합니다 — 더한 뒤 직책 칸에서 고르기'),
+                               title='이 기준일부터 맡은 직책(2. DE/R.Master) 기간을 더합니다 — 다른 직책이면 직책 칸을 고치기'),
                     html.Span(id='le-terms-msg', className='small ms-2'),
                 ], className='d-flex align-items-center flex-wrap mb-1'),
                 html.Div('칸을 고치면 바로 저장됩니다. 종료일을 비우면 지금도 맡고 있는 것. 기준일 명단은 그날 걸친 기간으로 '
                          '정해지고, 보직이면 조직(Platform·그룹·과제/파트)과 보직 수행시작일, 직책이면 직책구분과 '
-                         '직책 수행시작일이 여기서 나옵니다. 직책은 임원/Master · R.Master · DE 뿐 (다른 이름은 \'일반\'으로). '
-                         '불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
+                         '직책 수행시작일이 여기서 나옵니다. 직책: 1. 임원/Master · 2. DE/R.Master · 3. 일반. '
+                         '보직구분·보직상세는 직책명으로 정해지고(비우면 다시 직책명으로) 고칠 수 있습니다 — '
+                         '보직구분 1. 사업부장 · 2. 실장 · 3. 팀장 · 4. 그룹장/PL · 5. 파트장/TL(공식) · 6. 파트장/PM(비공식) · 9. 일반, '
+                         '보직상세 10. 원장 · 11. 부원장 · 20. 센터장 · 30. 플랫폼장 · 31. 팀장 · 32. 센터장 · 40. 그룹장 · 41. PL · '
+                         '42. T/F장 · 50. 파트장(공식) · 51. PM(공식) · 60. 파트장(비공식) · 61. PM(비공식). 코드나 이름만 적어도 되고, '
+                         '목록에 없는 말은 적은 그대로 둡니다. 불러온 기간을 고치면 다시 불러와도 그대로 둡니다.',
                          className='small text-muted mb-1'),
                 dash_table.DataTable(
                     id='le-terms-table', data=[], editable=True, row_deletable=True, page_action='none',
                     columns=[{'id': 'kind', 'name': '구분', 'presentation': 'dropdown'},
-                             {'id': 'title', 'name': '직책명 / 직책'},
+                             {'id': 'title', 'name': '직책명 / 직책구분'},
+                             {'id': 'pk', 'name': '보직구분'}, {'id': 'pd', 'name': '보직상세'},
                              {'id': 'L1', 'name': 'Platform'}, {'id': 'L2', 'name': '그룹'},
                              {'id': 'L3', 'name': '과제/파트'},
                              {'id': 'start', 'name': '시작일'}, {'id': 'end', 'name': '종료일'},
@@ -271,7 +276,7 @@ def layout(**_):
             style_cell={'textAlign': 'left', 'fontSize': '0.8rem', 'fontFamily': 'inherit', 'whiteSpace': 'normal',
                         'height': 'auto', 'padding': '4px 6px', 'minWidth': '64px', 'maxWidth': '360px'},
             style_cell_conditional=[{'if': {'column_id': c}, 'textAlign': 'center'}
-                                    for c in ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장', 'CL')],
+                                    for c in ('CL',)],
             style_header={'fontWeight': 600, 'backgroundColor': 'var(--bs-tertiary-bg)', 'whiteSpace': 'normal'},
             style_data_conditional=[{'if': {'filter_query': '{former} = 1'}, 'color': '#9aa0a6'},
                                     {'if': {'column_id': _EDIT}, 'cursor': 'pointer', 'color': 'var(--bs-primary)',
@@ -287,7 +292,7 @@ def layout(**_):
                   '고친 칸은 노랗게 보이고 다시 불러와도 고친 값이 앞서며, 칸을 비우면 SAIT 값으로 돌아갑니다. '
                   '보직 수행기간은 보직 수행시작일로 계산하는 칸이라 고치지 않습니다. '
                   '보직 수행시작일은 2023.3.1 · 20230301 처럼 넣어도 2023-03-01 로 맞춥니다. ',
-                  '"상세"는 기록·경력·평가·리더십진단 화면. 표 머리 아래 칸에 글자를 넣으면 그 칸으로 거릅니다 (예: 직책구분에 보직장).'],
+                  '"상세"는 기록·경력·평가·리더십진단 화면. 표 머리 아래 칸에 글자를 넣으면 그 칸으로 거릅니다 (예: 보직구분에 팀장). 직책구분·보직구분·보직상세는 ✎ 에서 목록으로 고르거나 직접 적을 수 있습니다.'],
                  className='small text-muted mt-2'),
         html.Div(id='ld-saved', className='small text-success'),
     ])
@@ -304,11 +309,11 @@ def _is_today(day: str | None) -> bool:
     return not day or day == date.today().isoformat()
 
 
-_LOCKED = tuple(c for c in leader_terms.TERM_COMPUTED if c != '직책구분')  # 기간으로 정해지는 칸 — ✎ 의 기간에서
+_LOCKED = tuple(leader_terms.TERM_COMPUTED)  # 기간으로 계산하는 칸 (수행기간)
 
 
 def _columns(live: bool, cols: list[str]) -> list[dict]:
-    """보이는 칸 — 기간으로 정해지는 칸(보직장·장 표시·수행기간)만 잠근다. People in SAIT 에서 읽는 칸도 고칠 수 있다."""
+    """보이는 칸 — 기간으로 계산하는 칸(수행기간)만 잠근다. People in SAIT 에서 읽는 칸도 고칠 수 있다."""
     locked = _LOCKED
     return [{'id': _EDIT, 'name': '', 'editable': False}] \
         + [{'id': c, 'name': leaders.label(c), **({'editable': False} if c in locked else {})} for c in cols] \
@@ -586,7 +591,8 @@ def save_edit(_ts, rows, prev, day, columns, n):
 
 # ── 줄 고치기 창 (✎) — 칸마다 입력 칸으로: 날짜는 날짜 고르기, O 칸·직책구분은 고르기 ─────────
 
-_MARKS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
+_PRESETS = {'직책구분': leader_codes.TITLE_OPTIONS, '보직구분': leader_codes.POST_KIND_OPTIONS,
+            '보직상세': leader_codes.POST_DETAIL_OPTIONS}  # 기본 보기 (목록에 없는 말도 적을 수 있다)
 _NO_OPTIONS = ('사원번호', '성명', 'Knox ID', '보직 수행시작일', '부서원 수')
 
 
@@ -594,7 +600,7 @@ def _field(c: str, v: str, live: bool, sait: dict, i: int = 0, seen: list[str] |
     """줄 고치기 칸 하나 — 모두 글자 입력 칸이고, 고를 수 있는 보기(이 칸에 쓰인 값·기본 보기)를 함께 띄운다
     (목록에 없는 값도 그대로 적을 수 있게)."""
     fid = {'type': 'le-f', 'col': c}
-    preset = ['O'] if c in _MARKS else list(leaders.KIND_ORDER) if c == '직책구분' else []
+    preset = list(_PRESETS.get(c, []))
     opts = list(dict.fromkeys(preset + [x for x in seen or [] if x]))[:80]
     dl = f'le-dl-{i}'
     hint = ("SAIT 값: " + (sait.get(c) or '(없음)')) if live and c in sait else \
@@ -661,7 +667,10 @@ def _term_rows(pid, day) -> list[dict]:
     for t in leader_terms.terms_of(int(pid)):
         lv = t['org_levels'] if t['kind'] == leader_terms.POST else {}
         src = ('불러옴(고침)' if t['edited'] else '불러옴') if t['source'] == 'sait' else '직접'
-        out.append({'id': t['id'], 'kind': t['kind'], 'title': t['title'], 'L1': lv.get(1, ''), 'L2': lv.get(2, ''),
+        post = t['kind'] == leader_terms.POST
+        out.append({'id': t['id'], 'kind': t['kind'], 'title': t['title'],
+                    'pk': leader_terms.post_kind(t) if post else '', 'pd': leader_terms.post_detail(t) if post else '',
+                    'L1': lv.get(1, ''), 'L2': lv.get(2, ''),
                     'L3': lv.get(3, ''), 'start': t['start'], 'end': t['end'], 'src': src, 'note': t['note'],
                     'covers': 1 if leader_terms.covers(t, d) else 0})
     return out
@@ -698,8 +707,8 @@ def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
                 leader_terms.add_term(int(pid), leader_terms.POST, '', d, '', org_levels=lv, layer=max(lv) if lv else 0)
                 msg = f'{d}부터 보직을 더했습니다 — 조직·직책명을 고치세요.'
             else:
-                leader_terms.add_term(int(pid), leader_terms.TITLE, 'R.Master', d, '')
-                msg = f'{d}부터 직책(R.Master)을 더했습니다 — DE 면 직책 칸을 DE 로 고치세요.'
+                leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.DE_RMASTER, d, '')
+                msg = f'{d}부터 직책({leader_codes.DE_RMASTER})을 더했습니다 — 다른 직책이면 고치세요.'
         else:
             if prev is None:
                 return nu, nu, nu
@@ -714,7 +723,12 @@ def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
                     continue
                 new = now[old['id']]
                 if any(str(new.get(k) or '') != str(old.get(k) or '') for k in new if k not in ('src', 'covers')):
-                    leader_terms.update_term(old['id'], **_term_fields(new))
+                    if any(str(new.get(k) or '') != str(old.get(k) or '') for k in new
+                           if k not in ('src', 'covers', 'pk', 'pd')):
+                        leader_terms.update_term(old['id'], **_term_fields(new))
+                    for k, col in (('pk', '보직구분'), ('pd', '보직상세')):
+                        if str(new.get(k) or '') != str(old.get(k) or ''):
+                            leader_terms.set_post_code(old['id'], col, new.get(k) or '')
                     msg = '저장했습니다.'
     except ValueError as e:
         err = str(e)

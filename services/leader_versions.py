@@ -12,7 +12,7 @@ from datetime import date, datetime
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from services import db, leaders
+from services import db, leader_codes, leaders
 from services.db import LeaderSnapshot
 
 # 비교에서 빼는 칸 — 보직 수행기간은 날마다 늘어난다
@@ -224,6 +224,10 @@ def read_upload(table: dict) -> dict:
             r['사원번호'] = store.norm_sid(r['사원번호'])
         if r.get('보직 수행시작일'):
             r['보직 수행시작일'] = leaders.norm_start_date(r['보직 수행시작일'])
+        for c, norm in (('직책구분', leader_codes.norm_title), ('보직구분', leader_codes.norm_kind),
+                        ('보직상세', leader_codes.norm_detail)):  # '팀장' → '3. 팀장' 처럼 맞춰 견준다
+            if r.get(c):
+                r[c] = norm(r[c])
         p = by_sid.get(r.get('사원번호') or '')
         if p is None and r.get('성명') and not r.get('사원번호'):
             cands = by_name.get(r['성명'], [])
