@@ -82,12 +82,12 @@ def test_fetch_leaders_current_holders_and_rmaster():
     assert (st['Platform'], st['그룹'], st['과제/파트명'], st['부서명'], st['CL'], st['구분']) == \
         ('AI센터', 'AI팀', '', 'AI팀', 'CL4', 'R&D')
     # 직책명 '팀장' 이라 2단계 조직이어도 3. 팀장 (직책명이 단계보다 먼저)
-    assert (st['직책구분'], st['보직구분'], st['보직상세']) == ('3. 일반', '3. 팀장', '31. 팀장')
+    assert (st['직책구분'], st['보직구분'], st['보직상세']) == ('9. 일반', '3. 팀장', '31. 팀장')
     assert st['과제명'] == '언어과제(신), 비전과제' and st['보직 수행시작일'] == '2026-06-30'
     assert got['김영수']['status']['직책구분'] == '1. 임원/Master' and got['김영수']['status']['보직상세'] == '32. 센터장'
     sm = got['서마스터']['status']  # 보직 없는 R.Master — 자기 소속(org_code)의 조직으로
     assert (sm['직책구분'], sm['보직구분'], sm['Platform'], sm['그룹'], sm['Knox ID']) == \
-        ('2. DE/R.Master', '9. 일반', 'AI센터', 'AI팀', 'sm.seo')
+        ('3. Research Master', '9. 일반', 'AI센터', 'AI팀', 'sm.seo')
     assert (got['정그룹']['status']['보직구분'], got['정그룹']['status']['보직상세']) == ('3. 팀장', '31. 팀장')  # 큰 보직
     assert got['정그룹']['assignment'] == '그룹장, 팀장' and got['정그룹']['org'] == '반도체연구소, 반도체1팀'
     assert got['박팀장']['org_path'] == 'AI센터 > AI팀' and got['박팀장']['position'] == 'CL4'
@@ -137,7 +137,7 @@ def test_status_rows_execs_and_manual_edits_survive_sync(env):
     # 부서원 수 — 맡은 조직(하위 포함)에 지금 소속된 사람, 본인 빼고 (서마스터만 AI팀 소속으로 잡힘)
     assert (rows['김영수']['부서원 수'], rows['박팀장']['부서원 수'], rows['서마스터']['부서원 수']) == ('1', '1', '')
     assert rows['김영수']['직책구분'] == '1. 임원/Master' and rows['김영수']['Platform'] == 'AI센터'
-    assert rows['무사번']['직책구분'] == '3. 일반' and rows['무사번']['부서명'] == '테스트파트'
+    assert rows['무사번']['직책구분'] == '9. 일반' and rows['무사번']['부서명'] == '테스트파트'
     assert list(leaders.list_status()[0])[:len(leaders.STATUS_COLUMNS)] == leaders.STATUS_COLUMNS
     park = rows['박팀장']['id']
     leaders.save_status(park, '과제구분', '국책')

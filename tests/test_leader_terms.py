@@ -24,13 +24,13 @@ def test_roster_by_post_and_title_periods():
     assert list(r) == ['가팀장']
     g = r['가팀장']
     assert (g['Platform'], g['그룹'], g['과제/파트명']) == ('AI센터', 'AI팀', '')
-    assert (g['보직구분'], g['보직상세'], g['직책구분']) == ('4. 그룹장/PL', '40. 그룹장', '3. 일반')
+    assert (g['보직구분'], g['보직상세'], g['직책구분']) == ('4. 그룹장/PL', '40. 그룹장', '9. 일반')
     assert g['과제구분'] == '선행' and g['보직 수행시작일'] == '2024-01-01' and g['보직 수행기간'] == '0.4년'
     r = {x['성명']: x for x in lt.roster('2025-08-01')}
     assert set(r) == {'가팀장', '나마스터'}
     assert r['가팀장']['과제/파트명'] == '비전파트' and r['가팀장']['보직상세'] == '51. PM(공식)' and r['가팀장']['과제구분'] == '양산'
     m = r['나마스터']
-    assert m['직책구분'] == '2. DE/R.Master' and m['보직구분'] == '9. 일반' and m['직책 수행시작일'] == '2025-01-01'
+    assert m['직책구분'] == '3. Research Master' and m['보직구분'] == '9. 일반' and m['직책 수행시작일'] == '2025-01-01'
     assert m['직책 수행기간'] == '0.6년'
     # 칸 고치기 — 그날 기간의 값으로 (다른 기간은 그대로), 사람 칸은 사람에게
     lt.set_cell('2025-08-01', a['id'], '과제명', '비전 과제')
@@ -64,7 +64,7 @@ def test_sait_history_to_terms_and_first_time_seed():
     park = by['박팀장']
     assert park['보직 수행시작일'] == '2026-06-30' and park['그룹'] == 'AI팀' and park['구분'] == 'R&D'
     assert (by['정그룹']['보직구분'], by['정그룹']['보직상세']) == ('3. 팀장', '31. 팀장')  # 두 조직 — 큰 보직(팀장)
-    assert by['서마스터']['직책구분'] == '2. DE/R.Master'  # DE/R.Master 는 직접 지정(처음엔 지금 명단에서)
+    assert by['서마스터']['직책구분'] == '3. Research Master'  # R.Master 직급 → 3
     # 지난 직책자(최예전 — 조직이 없어짐)는 지난 리더로 만들어 그때 명단에
     assert set(_names('2026-07-15')) == {'박팀장', '최예전', '서마스터'}  # 서마스터 — 시작일 모름(비움)
     choi = next(r for r in lt.roster('2026-07-15') if r['성명'] == '최예전')
@@ -94,7 +94,7 @@ def test_seed_without_sait_keeps_current_list(monkeypatch):
     leaders.save_status(a['id'], '직책구분', 'R.Master')
     assert lt.seed_from_current() == 1 and lt.seed_from_current() == 0
     r = lt.roster_row(a['id'])
-    assert r['직책구분'] == '2. DE/R.Master' and r['과제구분'] == '기반'
+    assert r['직책구분'] == '3. Research Master' and r['과제구분'] == '기반'
     assert lt.roster_row(a['id'], '2000-01-01')['성명'] == '한직접'  # 시작일을 모르면 비워 — 어느 기준일에도
 
 
@@ -107,7 +107,7 @@ def test_seed_keeps_hand_typed_title_kinds():
         leaders.save_person_status(ids[n], '직책구분', kind)
     lt.ensure()
     got = {n: (lt.roster_row(pid) or {}).get('직책구분') for n, pid in ids.items()}
-    assert got == {'가마스터': '1. 임원/Master', '나수석': '수석', '다보직': '3. 일반'}
+    assert got == {'가마스터': '1. 임원/Master', '나수석': '수석', '다보직': '9. 일반'}
     assert lt.roster_row(ids['다보직'])['보직구분'] != '9. 일반'  # 보직 기간이 생김
 
 
@@ -134,10 +134,14 @@ def test_post_holder_change_and_exec_leaving(env):
 
 
 def test_codes_for_title_and_post_with_free_text():
-    """직책구분 1·2·3, 보직구분 1~6·9, 보직상세 10~61 — 코드·이름·흔한 말로 맞추고, 목록에 없는 말은 적은 그대로."""
+    """직책구분 1·2·3·9, 보직구분 1~6·9, 보직상세 10~61 — 코드·이름·흔한 말로 맞추고, 목록에 없는 말은 적은 그대로."""
     from services import leader_codes as lc
-    assert [lc.norm_title(v) for v in ('R. Master', 'DE', '임원 / Master', 'Master', '2', '수석', '')] == \
-        ['2. DE/R.Master', '2. DE/R.Master', '1. 임원/Master', '1. 임원/Master', '2. DE/R.Master', '수석', '']
+    assert [lc.norm_title(v) for v in ('R. Master', 'DE', '임원 / Master', 'Master', '2', '3', '9', '수석', '')] == \
+        ['3. Research Master', '2. Distinguished Engineer', '1. 임원/Master', '1. 임원/Master',
+         '2. Distinguished Engineer', '3. Research Master', '9. 일반', '수석', '']
+    # 예전 코드 값 — 번호가 바뀌었다 (2. DE/R.Master → 3, 3. 일반 → 9)
+    assert [lc.norm_title(v) for v in ('2. DE/R.Master', '3. 일반', '3.일반', 'Research Master', 'distinguished engineer')] == \
+        ['3. Research Master', '9. 일반', '9. 일반', '3. Research Master', '2. Distinguished Engineer']
     assert [lc.norm_kind(v) for v in ('3', '팀장', 'PL', '파트장(비공식)', 'TF')] == \
         ['3. 팀장', '3. 팀장', '4. 그룹장/PL', '6. 파트장/PM(비공식)', 'TF']
     # 5 는 파트장/PM(공식) — 예전 이름(파트장/TL(공식))·파트장/PM 으로 적어도 5
@@ -155,7 +159,7 @@ def test_codes_for_title_and_post_with_free_text():
     lt.ensure()
     lt.add_term(b['id'], lt.POST, '팀장', '2026-01-01', org_levels={1: 'AI센터', 2: 'AI팀'}, layer=2)
     r = lt.roster_row(b['id'])
-    assert (r['보직구분'], r['보직상세'], r['직책구분']) == ('3. 팀장', '31. 팀장', '3. 일반')
+    assert (r['보직구분'], r['보직상세'], r['직책구분']) == ('3. 팀장', '31. 팀장', '9. 일반')
     # 표에서 고치기 — 보직상세를 바꾸면 보직구분도 따라가고, 보직구분만 따로 고칠 수도
     lt.set_cell('', b['id'], '보직상세', '42')
     r = lt.roster_row(b['id'])
@@ -174,11 +178,11 @@ def test_codes_for_title_and_post_with_free_text():
     assert lt.roster_row(a['id'])['보직구분'] == '6. 파트장/PM(비공식)'
     # 직책 — 코드로, 주관식도 그대로
     lt.set_cell('', a['id'], '직책구분', 'R.Master')
-    assert lt.roster_row(a['id'])['직책구분'] == '2. DE/R.Master'
+    assert lt.roster_row(a['id'])['직책구분'] == '3. Research Master'
     lt.set_cell('', a['id'], '직책구분', '수석')
     assert lt.roster_row(a['id'])['직책구분'] == '수석'
     with pytest.raises(ValueError, match='끝내세요'):
-        lt.set_cell('', a['id'], '직책구분', '3')
+        lt.set_cell('', a['id'], '직책구분', '9')
 
 
 def test_old_title_names_and_post_marks_are_migrated():
@@ -197,9 +201,12 @@ def test_old_title_names_and_post_marks_are_migrated():
         for t, name in ((s.get(LeaderTerm, lt.terms_of(a['id'])[0]['id']), 'R.Master'),):
             t.title = name
         s.add(LeaderTerm(person_id=a['id'], kind='직책', title='DE', source='manual'))
+        s.add(LeaderTerm(person_id=a['id'], kind='직책', title='2. DE/R.Master', source='manual'))  # 예전 코드 값
+        s.add(LeaderTerm(person_id=a['id'], kind='직책', title='3. 일반', source='manual'))
         s.commit()
     lt.ensure()
-    assert sorted(t['title'] for t in lt.terms_of(a['id'])) == ['2. DE/R.Master', '2. DE/R.Master']
+    assert sorted(t['title'] for t in lt.terms_of(a['id'])) == \
+        ['2. Distinguished Engineer', '3. Research Master', '3. Research Master', '9. 일반']
 
 
 def test_roster_sorted_by_org_code_then_post_detail():

@@ -335,7 +335,7 @@ def sort_key(r: dict) -> tuple:
     order = r.get('_order') or []
     group = 0 if order else (-1 if r.get('직책구분') == EXEC else 1)
     return (r.get('former', False), group, order, detail_rank(r.get('보직상세'), r.get('보직구분')),
-            rank(r.get('직책구분'), 2.5), r.get('성명', ''))
+            rank(r.get('직책구분'), 3.5), r.get('성명', ''))
 
 
 def list_status(query: str = '', include_former: bool = False, raw: bool = False) -> list[dict]:

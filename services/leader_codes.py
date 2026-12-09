@@ -5,15 +5,17 @@
 """
 import re
 
-TITLE_CODES = {1: '임원/Master', 2: 'DE/R.Master', 3: '일반'}
+TITLE_CODES = {1: '임원/Master', 2: 'Distinguished Engineer', 3: 'Research Master', 9: '일반'}
 POST_KIND_CODES = {1: '사업부장', 2: '실장', 3: '팀장', 4: '그룹장/PL', 5: '파트장/PM(공식)', 6: '파트장/PM(비공식)',
                    9: '일반'}
 POST_DETAIL_CODES = {10: '원장', 11: '부원장', 20: '센터장', 30: '플랫폼장', 31: '팀장', 32: '센터장', 40: '그룹장',
                      41: 'PL', 42: 'T/F장', 50: '파트장(공식)', 51: 'PM(공식)', 60: '파트장(비공식)', 61: 'PM(비공식)'}
 
 # 이름만 적었을 때 — 목록 이름과 다른 흔한 말 (센터장처럼 둘이면 큰 코드: 팀장급 32)
-_TITLE_ALIASES = {'임원': 1, 'master': 1, '임원master': 1, 'rmaster': 2, 'de': 2, 'dermaster': 2, 'rmasterde': 2,
-                  '보직장': 3}
+_TITLE_ALIASES = {'임원': 1, 'master': 1, '임원master': 1, 'de': 2, 'rmaster': 3, 'rm': 3,
+                  'dermaster': 3, 'rmasterde': 3, '보직장': 9}
+# 예전 코드 값(1. 임원/Master · 2. DE/R.Master · 3. 일반) — 코드 번호가 바뀌어 번호보다 먼저 맞춘다
+_TITLE_OLD = {'2dermaster': 3, '3일반': 9}
 _KIND_ALIASES = {'그룹장': 4, 'pl': 4, '파트장': 5, 'tl': 5, '파트장tl': 5, '파트장공식': 5, '파트장tl공식': 5, 'pm': 5, '파트장pm': 5,
                  '파트장비공식': 6, '센터장': 3, '플랫폼장': 3, '원장': 1, '부원장': 1}
 _DETAIL_ALIASES = {'파트장': 50, 'pm': 51, 'tf장': 42, 'tfl': 42, 'tf': 42}
@@ -24,8 +26,9 @@ def label(code: int, table: dict) -> str:
 
 
 EXEC = label(1, TITLE_CODES)
-DE_RMASTER = label(2, TITLE_CODES)
-GENERAL = label(3, TITLE_CODES)
+DE = label(2, TITLE_CODES)
+RMASTER = label(3, TITLE_CODES)
+GENERAL = label(9, TITLE_CODES)
 NO_POST = label(9, POST_KIND_CODES)
 TITLE_OPTIONS = [label(c, TITLE_CODES) for c in TITLE_CODES]
 POST_KIND_OPTIONS = [label(c, POST_KIND_CODES) for c in POST_KIND_CODES]
@@ -53,8 +56,10 @@ def _norm(v, table: dict, aliases: dict) -> str:
 
 
 def norm_title(v) -> str:
-    """직책구분 — 1. 임원/Master · 2. DE/R.Master · 3. 일반 (R.Master·DE·Master 같은 말도), 그 밖은 적은 그대로."""
-    return _norm(v, TITLE_CODES, _TITLE_ALIASES)
+    """직책구분 — 1. 임원/Master · 2. Distinguished Engineer · 3. Research Master · 9. 일반
+    (DE·R.Master·Master 같은 말도, 예전 값 '2. DE/R.Master'→3·'3. 일반'→9), 그 밖은 적은 그대로."""
+    old = _TITLE_OLD.get(_key(str(v or '').strip()))
+    return label(old, TITLE_CODES) if old else _norm(v, TITLE_CODES, _TITLE_ALIASES)
 
 
 def norm_kind(v) -> str:

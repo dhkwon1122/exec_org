@@ -3,7 +3,7 @@
 - 보직: 조직과 연동 — 맡은 조직(dep_id·이름·조직 경로 Platform/그룹/과제·파트)과 직책명(플랫폼장·그룹장·PL·PM·파트장…),
   시작일~종료일. 기준일 표의 Platform·그룹·과제/파트명, 보직구분·보직상세(services/leader_codes.py — 직책명으로 정하고
   고칠 수 있다), 보직 수행시작일·기간.
-- 직책: 1. 임원/Master(People in SAIT 의 직급 CL 로) · 2. DE/R.Master(직접 지정) — 직책구분, 직책 수행시작일·기간.
+- 직책: 1. 임원/Master(People in SAIT 의 직급 CL 로) · 2. Distinguished Engineer · 3. Research Master(R.Master 직급 또는 직접 지정) — 직책구분, 직책 수행시작일·기간.
   목록에 없는 말도 적은 그대로 (주관식).
 - 기준일 명단 = 그날(시작일 ≤ 기준일 ≤ 종료일) 걸친 보직이나 직책이 있는 사람.
 - 과제구분·과제명·구분·더한 칸처럼 손으로 넣는 칸은 기간마다(values) — 같은 사람도 보직이 바뀌면 값이 따로.
@@ -21,12 +21,12 @@ from sqlalchemy import select
 
 from services import db, leaders
 from services.db import LeaderTerm, Person
-from services.leader_codes import (DE_RMASTER, EXEC, GENERAL, NO_POST, detail_from, kind_from, norm_detail,
+from services.leader_codes import (DE, EXEC, GENERAL, NO_POST, RMASTER, detail_from, kind_from, norm_detail,
                                    norm_kind, norm_title, rank)
 
 POST, TITLE = '보직', '직책'
 KINDS = (POST, TITLE)
-TITLE_ORDER = [EXEC, DE_RMASTER]  # 직책구분 (앞이 우선) — 그 밖(주관식)은 그 뒤, 3. 일반은 맨 뒤
+TITLE_ORDER = [EXEC, DE, RMASTER]  # 직책구분 (앞이 우선) — 그 밖(주관식)은 그 뒤, 9. 일반은 맨 뒤
 TITLES = TITLE_ORDER + [GENERAL]
 CODE_COLS = ('직책구분', '보직구분', '보직상세')  # 기간으로 정하지만 표에서 고칠 수 있는 칸
 ORG_COLS = ('Platform', '그룹', '과제/파트명')  # 보직의 조직 경로 1·2·3단계
@@ -88,7 +88,7 @@ def post_kind(t: dict) -> str:
 
 
 def _title_rank(title: str) -> tuple:
-    return (rank(title, 2.5), title)  # 1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반
+    return (rank(title, 3.5), title)  # 1. 임원/Master → 2. DE → 3. Research Master → 주관식 → 9. 일반
 
 
 # ── 기간 읽고 쓰기 ──────────────────────────────────────────────────
@@ -133,7 +133,7 @@ def _ensure() -> None:
 
 
 def migrate_titles() -> None:
-    """예전 직책 이름(임원/Master·R.Master·DE·일반)을 코드 값(1. 임원/Master·2. DE/R.Master·3. 일반)으로."""
+    """예전 직책 이름(임원/Master·R.Master·DE·일반)과 예전 코드 값(2. DE/R.Master·3. 일반)을 지금 코드 값으로."""
     with db.SessionLocal() as s:
         odd = list(s.scalars(select(LeaderTerm).where(LeaderTerm.kind == TITLE, LeaderTerm.title.not_in(TITLES))))
         changed = False
@@ -247,7 +247,7 @@ def delete_term(term_id: int) -> None:
 
 
 def covering(person_id: int, day: str | None = None) -> list[dict]:
-    """그날 걸친 기간 — 보직(큰 보직 먼저) 다음 직책(1. 임원/Master → 2. DE/R.Master → 주관식 → 3. 일반)."""
+    """그날 걸친 기간 — 보직(큰 보직 먼저) 다음 직책(1. 임원/Master → 2. DE → 3. Research Master → 주관식 → 9. 일반)."""
     d = _day(day)
     ts = [t for t in terms_of(person_id) if covers(t, d)]
     posts = sorted((t for t in ts if t['kind'] == POST),

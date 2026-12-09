@@ -1,4 +1,4 @@
-"""리더급 현황 — 보직장·DE/R.Master(People in SAIT 에서 불러옴, services/leader_sync.py)와 지금 임원, 직접 추가한 리더.
+"""리더급 현황 — 보직장·R.Master(People in SAIT 에서 불러옴, services/leader_sync.py)와 지금 임원, 직접 추가한 리더.
 표 칸은 services/leaders.py STATUS_COLUMNS. 칸을 고치면 저장되고 불러오기를 다시 해도 유지된다(과제구분 등).
 '상세'를 누르면 임원과 같은 화면(/people/<id>)에서 기록·경력·평가·리더십진단을 본다.
 엑셀 내보내기는 늘 전체 명단 — 화면의 칸이 기본, 칸·시트를 골라 더해 내려받거나 메일에 첨부한다."""
@@ -23,7 +23,7 @@ _PLAN_KINDS = [('add', '새 리더'), ('former', '지난 리더로 (리더급에
 
 def layout(**_):
     return html.Div(className='page-wide', children=[
-        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE/R.Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
+        ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE·Research Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
         dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
@@ -41,12 +41,12 @@ def layout(**_):
                                title='이 기준일부터 맡은 보직(조직장) 기간을 더합니다 — 조직·직책명은 표에서 적기'),
                     dbc.Button([html.I(className='bi bi-plus-lg me-1'), '직책'], id='le-add-title', size='sm',
                                color='secondary', outline=True, className='me-1',
-                               title='이 기준일부터 맡은 직책(2. DE/R.Master) 기간을 더합니다 — 다른 직책이면 직책 칸을 고치기'),
+                               title='이 기준일부터 맡은 직책(3. Research Master) 기간을 더합니다 — 다른 직책이면 직책 칸을 고치기'),
                     html.Span(id='le-terms-msg', className='small ms-2'),
                 ], className='d-flex align-items-center flex-wrap mb-1'),
                 html.Div('칸을 고치면 바로 저장됩니다. 종료일을 비우면 지금도 맡고 있는 것. 기준일 명단은 그날 걸친 기간으로 '
                          '정해지고, 보직이면 조직(Platform·그룹·과제/파트)과 보직 수행시작일, 직책이면 직책구분과 '
-                         '직책 수행시작일이 여기서 나옵니다. 직책: 1. 임원/Master · 2. DE/R.Master · 3. 일반. '
+                         '직책 수행시작일이 여기서 나옵니다. 직책: 1. 임원/Master · 2. Distinguished Engineer · 3. Research Master · 9. 일반. '
                          '보직구분·보직상세는 직책명으로 정해지고(비우면 다시 직책명으로) 고칠 수 있습니다 — '
                          '보직구분 1. 사업부장 · 2. 실장 · 3. 팀장 · 4. 그룹장/PL · 5. 파트장/PM(공식) · 6. 파트장/PM(비공식) · 9. 일반, '
                          '보직상세 10. 원장 · 11. 부원장 · 20. 센터장 · 30. 플랫폼장 · 31. 팀장 · 32. 센터장 · 40. 그룹장 · 41. PL · '
@@ -707,8 +707,8 @@ def save_terms(_ts, _p, _t, rows, prev, pid, day, r):
                 leader_terms.add_term(int(pid), leader_terms.POST, '', d, '', org_levels=lv, layer=max(lv) if lv else 0)
                 msg = f'{d}부터 보직을 더했습니다 — 조직·직책명을 고치세요.'
             else:
-                leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.DE_RMASTER, d, '')
-                msg = f'{d}부터 직책({leader_codes.DE_RMASTER})을 더했습니다 — 다른 직책이면 고치세요.'
+                leader_terms.add_term(int(pid), leader_terms.TITLE, leader_codes.RMASTER, d, '')
+                msg = f'{d}부터 직책({leader_codes.RMASTER})을 더했습니다 — 다른 직책이면 고치세요.'
         else:
             if prev is None:
                 return nu, nu, nu
