@@ -28,6 +28,8 @@ DEFAULT_COLUMNS = [c for c in STATUS_COLUMNS if c not in DEFAULT_HIDDEN]
 OLD_POST_COLUMNS = ('보직장', '플랫폼장/팀장', '그룹장/PL', 'PM/파트장')
 # 사번으로 People in SAIT 에서 읽는 칸 — 표·엑셀 업로드로 고치지 않는다 (고친 값이 있어도 무시)
 FROM_DB = ('Platform', '그룹', '부서명', '부서원 수', '보직 수행기간')  # 보직 수행기간은 시작일로 계산
+# 비우면 빈칸으로 저장하는 불러온 칸 — 자동 값으로는 ✎ 의 'People in SAIT에서 불러오기'(reset_person_status)
+BLANKABLE = ('부서원 수',)
 # 계산하는 칸 — 고칠 수 없다 (보직 수행시작일을 고치면 따라 바뀐다)
 COMPUTED = ('보직 수행기간', '직책 수행기간')
 
@@ -266,8 +268,9 @@ def _loads(raw) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def _status_of(p: Person) -> tuple[dict, set]:
-    """→ (현황 칸 값, 화면에서 고친 칸 이름)."""
+def _status_of(p: Person, hide_count: bool = True) -> tuple[dict, set]:
+    """→ (현황 칸 값, 화면에서 고친 칸 이름). hide_count=False 면 보직이 없어도 부서원 수를 남긴다 (기간으로 보직을
+    정하는 leader_terms.row_for 가 그 보직으로 다시 판단)."""
     info, manual = _loads(p.leader_info), _loads(p.leader_manual)
     base = {'사원번호': p.source_id or '', '성명': p.name, 'CL': p.position or '', '부서명': p.org or '',
             '직책구분': EXEC if p.role != 'leader' else GENERAL, '보직구분': NO_POST}
@@ -283,7 +286,7 @@ def _status_of(p: Person) -> tuple[dict, set]:
         row['직책구분'] = EXEC
     row['직책구분'] = norm_title(row['직책구분']) or GENERAL
     row['보직구분'] = norm_kind(row['보직구분']) or NO_POST  # 예전 이름으로 저장한 코드 값도 지금 이름으로
-    if row['보직구분'] == NO_POST:  # 보직이 없으면(해제 포함) 부서원 수를 보이지 않는다
+    if hide_count and row['보직구분'] == NO_POST:  # 보직이 없으면(해제 포함) 부서원 수를 보이지 않는다
         row['부서원 수'] = ''
     row['보직 수행시작일'] = norm_start_date(row['보직 수행시작일'])
     row['보직 수행기간'] = tenure_years(row['보직 수행시작일']) if row['보직 수행시작일'] else ''
@@ -419,10 +422,23 @@ def save_person_status(person_id: int, column: str, value: str) -> None:
             raise ValueError('사람을 찾을 수 없습니다.')
         manual = _loads(p.leader_manual)
         synced = str(_loads(p.leader_info).get(column, '') or '')
-        if value == synced or (column in FROM_DB and not value):  # People in SAIT 칸을 비우면 SAIT 값으로 되돌림
+        if value == synced and (value or column not in BLANKABLE) or \
+                (column in FROM_DB and column not in BLANKABLE and not value):  # People in SAIT 칸을 비우면 SAIT 값으로
             manual.pop(column, None)
         else:
             manual[column] = value
+        p.leader_manual = json.dumps(manual, ensure_ascii=False) if manual else ''
+        s.commit()
+
+
+def reset_person_status(person_id: int, column: str) -> None:
+    """고친 값(비운 것 포함)을 지워 자동 값으로 — 부서원 수는 리더 DB 의 과제/파트명 조직 인원(People in SAIT 기준)."""
+    with db.SessionLocal() as s:
+        p = s.get(Person, person_id)
+        if p is None:
+            raise ValueError('사람을 찾을 수 없습니다.')
+        manual = _loads(p.leader_manual)
+        manual.pop(column, None)
         p.leader_manual = json.dumps(manual, ensure_ascii=False) if manual else ''
         s.commit()
 
