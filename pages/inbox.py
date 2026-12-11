@@ -8,7 +8,7 @@ from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, 
 
 from components import absence_ui, doc_ui, row_form, sched_edit, ui
 from services import (absences, auth, db, doc_versions, doc_worker, embed, llm, mail_categories, mail_series,
-                      mail_threads, mailbox, outbox, schedule_records, schedules, store)
+                      mail_threads, mailbox, outbox, reporting, schedule_records, schedules, store)
 
 dash.register_page(__name__, path='/inbox', name='받은 메일', title='업무 기록 · 받은 메일')
 
@@ -147,6 +147,22 @@ def layout(mail=None, q=None, **_):
                         html.Div([html.I(className='bi bi-link-45deg me-1'), '이 메일과 연결된 업무'],
                                  className='fw-semibold small mb-1'),
                         html.Div(id='ib-linked', className='mb-2'),
+                        html.Div(id='ib-rp-box', style={'display': 'none'}, className='mb-2 p-2 border rounded', children=[
+                            html.Div([html.I(className='bi bi-megaphone me-1'), '서면 보고로 기록',
+                                      html.Span(id='ib-rp-hint', className='text-muted fw-normal ms-2')],
+                                     className='fw-semibold small mb-1'),
+                            dbc.Row([
+                                dbc.Col(dcc.Dropdown(id='ib-rp-task', clearable=False, placeholder='연결된 업무'), md=4),
+                                dbc.Col(dbc.Select(id='ib-rp-stage', options=[{'label': x, 'value': x}
+                                                                              for x in reporting.STAGES]), md=3),
+                                dbc.Col(dbc.ButtonGroup([
+                                    dbc.Button('보고 기록', id='ib-rp-add', color='primary', outline=True,
+                                               title='그 단계 보고를 마침 (피드백까지 받음) — 날짜는 메일 날짜'),
+                                    dbc.Button('대기 중', id='ib-rp-wait', color='warning', outline=True,
+                                               title='서면 보고를 올려 두고 피드백을 기다리는 중 — 단계만 기록'),
+                                ], className='w-100'), md=5),
+                            ], className='g-2'),
+                        ]),
                         dbc.Row([
                             dbc.Col(dcc.Dropdown(id='ib-link-task', placeholder='기존 업무에 연결 — 업무 검색'), md=6),
                             dbc.Col(dbc.Button('연결', id='ib-link', color='secondary', outline=True,
@@ -830,7 +846,9 @@ def render_links(sel, _):
     linked = [tasks[t] for t in m['task_ids'] if t in tasks]
     view = html.Div([
         html.Div([
-            ui.status_badge(t['status']), ui.task_link(t), html.Span(className='me-auto'),
+            ui.status_badge(t['status']), ui.task_link(t),
+            html.Span(reporting.label(t), className='text-muted') if t.get('report_target') else None,
+            html.Span(className='me-auto'),
             dbc.Button(html.I(className='bi bi-x'), id={'type': 'ib-unlink', 'id': t['id']}, color='link', size='sm',
                        className='text-muted p-0', title='연결 끊기 (업무와 기록은 그대로)'),
         ], className='d-flex align-items-center gap-2 small py-1') for t in linked
@@ -847,6 +865,50 @@ def render_links(sel, _):
                  className='small text-muted mt-2'),
     ]), className='mt-2') if docs else None
     return {}, view, opts, None, attach, _thread_card(m['id'], tasks)
+
+
+@callback(Output('ib-rp-box', 'style'), Output('ib-rp-task', 'options'), Output('ib-rp-task', 'value'),
+          Output('ib-rp-hint', 'children'), Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
+def render_report_box(sel, _):
+    """연결된 업무가 있으면 '서면 보고로 기록' — 그 업무의 보고 단계를 메일 날짜로."""
+    m = mailbox.get_mail(sel) if sel else None
+    tasks = [t for t in (store.get_task(i) for i in (m['task_ids'] if m else [])) if t]
+    if not tasks:
+        return {'display': 'none'}, [], None, ''
+    opts = [{'label': f"#{t['id']} {t['title']}", 'value': t['id']} for t in tasks]
+    pick = next((t['id'] for t in tasks if t.get('report_target')), tasks[0]['id'])  # 보고 업무 먼저
+    return {}, opts, pick, f"메일 날짜 {(m['mail_date'] or '')[:10]} · 메모에 메일 제목"
+
+
+@callback(Output('ib-rp-stage', 'value'), Input('ib-rp-task', 'value'), Input('ib-refresh', 'data'))
+def report_stage_default(task_id, _):
+    """고른 업무의 대기 중인 단계 → 다음 단계 → 목표 순으로 미리 고른다."""
+    t = store.get_task(int(task_id)) if task_id else None
+    p = reporting.progress(t) if t else None
+    if not p:
+        return reporting.STAGES[0]
+    if p['waiting']:
+        return max(p['waiting'], key=reporting.STAGES.index)
+    return p['next'] or p['target']
+
+
+@callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
+          Output('ib-msg', 'is_open', allow_duplicate=True), Output('ib-msg', 'color', allow_duplicate=True),
+          Input('ib-rp-add', 'n_clicks'), Input('ib-rp-wait', 'n_clicks'), State('ib-sel', 'data'),
+          State('ib-rp-task', 'value'), State('ib-rp-stage', 'value'), State('ib-refresh', 'data'),
+          prevent_initial_call=True)
+def record_report(_a, _w, sel, task_id, stage, n):
+    if not sel or not ctx.triggered or not ctx.triggered[0]['value']:
+        return no_update, no_update, no_update, no_update
+    if not task_id:
+        return no_update, '보고 상태를 남길 업무를 고르세요.', True, 'warning'
+    wait = ctx.triggered_id == 'ib-rp-wait'
+    try:
+        t = reporting.record_from_mail(sel, int(task_id), stage, wait=wait, by=auth.current_name())
+    except ValueError as e:
+        return no_update, str(e), True, 'warning'
+    return ((n or 0) + 1, [f"#{t['id']} {stage} " + ('보고 올림 (피드백 대기)' if wait else '보고') + '로 남겼습니다 — '
+                           + reporting.label(t) + '. ', dcc.Link('업무 열기', href=f"/task/{t['id']}")], True, 'success')
 
 
 @callback(Output('ib-link-sched', 'options'), Output('ib-link-sched', 'value'), Output('ib-sched-linked', 'children'),

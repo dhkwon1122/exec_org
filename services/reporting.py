@@ -156,6 +156,21 @@ def mark_wait(task_id: int, stage: str, day: str = '', by: str = '', note: str =
     return _save(task_id, **fields)
 
 
+def record_from_mail(mail_id: int, task_id: int, stage: str, wait: bool = False, by: str = '') -> dict:
+    """받은 메일(서면 보고)로 업무의 보고 단계를 남긴다 — 날짜는 메일 날짜, 메모는 메일 제목.
+    wait=True 면 '대기'(보고 올리고 피드백 기다리는 중), 아니면 그 단계 보고. 메일이 그 업무에 연결돼 있지 않으면
+    먼저 연결한다 (메일 원문이 업무 기록으로 남는다)."""
+    from services import mailbox  # mailbox 가 store 를 쓰므로 여기서
+    m = mailbox.get_mail(mail_id)
+    if m is None:
+        raise ValueError('메일을 찾을 수 없습니다.')
+    if task_id not in m['task_ids']:
+        mailbox.link_task(mail_id, task_id, by)
+    day = (m['mail_date'] or '')[:10]
+    note = f"서면 보고 메일: {m['subject']}"
+    return (mark_wait if wait else mark)(task_id, stage, day, by, note)
+
+
 def unmark_wait(task_id: int, stage: str) -> dict:
     """대기 표시를 지운다 (이력 기록은 그대로)."""
     t = store.get_task(task_id)

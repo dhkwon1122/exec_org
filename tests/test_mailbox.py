@@ -1000,3 +1000,24 @@ def test_table_rows_show_registered_and_edited_state():
     patch = inbox._status_patch([{'state': 'new', 'state_label': '신규'}], ('state', 'state_label'))
     ops = patch.to_plotly_json()['operations']
     assert {(tuple(o['location']), o['params']['value']) for o in ops} == {((0, 'state'), 'new'), ((0, 'state_label'), '신규')}
+
+
+def test_written_report_mail_records_report_stage():
+    """서면 보고 메일로 연결된 업무의 보고 단계를 남긴다 — 날짜는 메일 날짜, 메모는 메일 제목.
+    '대기 중'은 단계만, '보고 기록'은 그 단계 보고(대기는 지워짐). 연결 안 된 업무면 먼저 연결."""
+    from services import reporting
+    pop = FakePOP([_mail('[서면보고] 2027 사업계획', 'boss@x', text='보고드립니다.')])
+    mailbox.fetch_new(connect=lambda cfg: pop)
+    m = mailbox.list_mails()[0]
+    t = reporting.set_target(store.create_task('2027 사업계획')['id'], '실')
+    t = reporting.record_from_mail(m['id'], t['id'], '실', wait=True, by='권동혁')
+    assert t['id'] in mailbox.get_mail(m['id'])['task_ids']  # 먼저 연결
+    p = reporting.progress(t)
+    assert p['waiting'] == {'실': '2026-10-23'} and not p['done']
+    rec = [h for h in store.list_history(t['id']) if h['title'] == '실 보고 올림 (대기)']
+    assert rec and '[서면보고] 2027 사업계획' in rec[0]['content']
+    t = reporting.record_from_mail(m['id'], t['id'], '실', by='권동혁')
+    p = reporting.progress(t)
+    assert p['done'] and p['reached'] == {'실': '2026-10-23'} and not p['waiting']
+    with pytest.raises(ValueError):
+        reporting.record_from_mail(m['id'], t['id'], '없는 단계')
