@@ -57,6 +57,34 @@ def test_mark_without_target_sets_it_and_overview_order():
     assert [r['task']['title'] for r in reporting.overview()] == ['C']
 
 
+def test_wait_records_stage_only_until_feedback():
+    """보고를 올려 두고 피드백을 기다리는 중 — 단계만 '대기'로 남긴다. 그 단계 보고를 남기면 대기는 지워진다."""
+    t = reporting.set_target(store.create_task('사업계획')['id'], '실')
+    reporting.mark(t['id'], '팀장', '2026-12-01')
+    t = reporting.mark_wait(t['id'], '실', '2026-12-10', '담당자', note='메일로 올림')
+    p = reporting.progress(t)
+    assert p['waiting'] == {'실': '2026-12-10'} and p['current'] == '팀장' and not p['done']
+    assert {s['stage']: s['state'] for s in p['stages']}['실'] == 'waiting'
+    assert reporting.label(t) == '팀장까지 보고 · 실 대기 중 (12-10 올림) (목표 실)'
+    rec = [h for h in store.list_history(t['id']) if h['title'] == '실 보고 올림 (대기)']
+    assert rec and '메일로 올림' in rec[0]['content'] and rec[0]['occurred_at'].startswith('2026-12-10')
+    other = reporting.set_target(store.create_task('다른 보고')['id'], '원장')
+    assert [r['task']['title'] for r in reporting.overview()] == ['사업계획', '다른 보고']  # 대기 먼저
+    t = reporting.mark(t['id'], '실', '2026-12-15')  # 피드백 받음
+    p = reporting.progress(t)
+    assert p['done'] and p['waiting'] == {} and '_wait' not in t['report_log']
+    t = reporting.unmark(t['id'], '실')
+    t = reporting.mark_wait(t['id'], '원장')  # 날짜 기본 오늘
+    assert reporting.progress(t)['waiting'] and reporting.progress(t)['next'] == '원장'
+    t = reporting.unmark_wait(t['id'], '원장')
+    assert reporting.progress(t)['waiting'] == {} and '_wait' not in t['report_log']
+    a = store.create_task('목표 없음')
+    assert reporting.mark_wait(a['id'], '원장')['report_target'] == '원장'  # 목표가 없으면 그 단계를 목표로
+    with pytest.raises(ValueError):
+        reporting.mark_wait(a['id'], '없는 단계')
+    assert other
+
+
 def test_reporting_page_and_nav():
     import app
     from components import ui
