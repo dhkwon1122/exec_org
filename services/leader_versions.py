@@ -393,6 +393,29 @@ def save_as(src_day: str, target: str, by: str = '', note: str = '') -> dict:
     return save(target, by=by, note=note or (prev['note'] if prev else ''), rows=rows, columns=cols)
 
 
+def start_edit(day: str) -> dict:
+    """기준일 수정을 시작할 때 고를 것 — {'day', 'today': 오늘이면 True, 'has': 그날 확정본이 있는지,
+    'previous': 직전 확정본 기준일(없으면 '')}. 오늘이거나 확정본이 있으면 바로 고친다."""
+    day = _check_date(day)
+    prev = previous(day)
+    return {'day': day, 'today': day == date.today().isoformat(), 'has': get(day) is not None,
+            'previous': prev['valid_date'] if prev else ''}
+
+
+def load_previous(day: str, by: str = '') -> dict:
+    """직전 기준일 확정본 명단을 이 기준일 명단으로 불러온다 — 빠진 사람은 그날부터 빼고, 있던 사람은 그날부터 넣고,
+    칸 값은 그날 기간에 (replace_from_upload 와 같은 방식). 그날 확정본도 그 칸으로 저장.
+    → {'from', 'count', 'errors'}"""
+    day = _check_date(day)
+    prev = previous(day)
+    if prev is None:
+        raise ValueError(f'{day} 이전에 저장된 기준일 명단(확정본)이 없습니다.')
+    rows = [_with_tenure(r, day) for r in prev['rows']]
+    res = replace_from_upload(day, {'rows': rows, 'columns': prev['columns']}, by=by)
+    save(day, by=by, note=f"{prev['valid_date']} 명단을 불러옴", columns=prev['columns'])
+    return {'from': prev['valid_date'], **res}
+
+
 def keep(day: str, by: str = '', note: str = '') -> dict:
     """보이는 그대로(가져온 줄이면 그 줄로) 기준일 버전을 저장."""
     rows, _ = rows_for(day)

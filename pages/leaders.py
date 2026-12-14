@@ -42,6 +42,16 @@ def layout(**_):
         ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE·Research Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
+        dcc.Store(id='ld-mode', data='view'),  # 'view' 조회 / 'edit' 수정 — 기준일을 바꾸면 조회로
+        dbc.Modal([
+            dbc.ModalHeader(dbc.ModalTitle('기준일 명단 수정')),
+            dbc.ModalBody(id='ld-start-body'),
+            dbc.ModalFooter([
+                dbc.Button('취소', id='ld-start-cancel', color='secondary', outline=True),
+                dbc.Button('지금 계산된 명단으로 수정', id='ld-start-keep', color='secondary'),
+                dbc.Button('직전 기준일 명단 불러와 수정', id='ld-start-prev', color='primary'),
+            ]),
+        ], id='ld-start-modal', is_open=False),
         dcc.Store(id='le-key'),  # 줄 고치기 창에서 고치는 줄 id
         dcc.Store(id='le-orig'),  # 줄 고치기 창을 열 때의 위쪽 칸 값 — 바뀐 칸만 저장
         dbc.Modal([
@@ -206,6 +216,12 @@ def layout(**_):
                 dbc.Input(id='ld-date', type='date', size='sm', style={'width': '160px'}, className='me-1',
                           value=date.today().isoformat()),  # 처음에는 늘 오늘 = 지금까지 고친 최신 현황
                 dbc.Button('오늘', id='ld-today', size='sm', color='secondary', outline=True, className='me-2'),
+                dbc.Button([html.I(className='bi bi-pencil-square me-1'), '수정'], id='ld-edit', size='sm',
+                           color='primary', className='me-1',
+                           title='이 기준일 명단을 고칩니다 (확정본이 없는 날이면 직전 기준일 명단을 불러올지 먼저 묻습니다)'),
+                dbc.Button([html.I(className='bi bi-check2 me-1'), '수정 마침'], id='ld-edit-done', size='sm',
+                           color='success', className='me-2', style={'display': 'none'},
+                           title='수정을 마치고 조회로 — 오늘이 아닌 기준일은 이 기준일 확정본으로 저장합니다'),
                 dbc.Select(id='ld-ver', value='', size='sm', style={'width': '260px'}, className='me-2',
                            options=[{'label': '확정본 기준일로 이동…', 'value': ''}]),
                 dbc.Input(id='ld-ver-note', size='sm', placeholder='메모 (예: 상반기 보임)', style={'width': '170px'},
@@ -232,7 +248,8 @@ def layout(**_):
                 dcc.ConfirmDialog(id='ld-del-confirm'), dcc.Store(id='ld-del-target'),
             ], className='d-flex align-items-center flex-wrap gap-1 mt-2 pt-2 border-top'),
             html.Div(id='ld-ver-info', className='small mt-2'),
-            html.Div(id='ld-up-box', style={'display': 'none'}, className='mt-2', children=[
+            html.Div(id='ld-mode-note', className='small mt-2'),
+            html.Div(id='ld-up-wrap', style={'display': 'none'}, children=html.Div(id='ld-up-box', style={'display': 'none'}, className='mt-2', children=[
                 dcc.Upload(id='ld-ver-upload', multiple=False, accept='.xlsx,.xlsm,.xls,.csv',
                            children=html.Div([html.I(className='bi bi-upload me-1'),
                                               '이 기준일 명단을 엑셀로 덮어쓰기 — 파일을 끌어 놓거나 눌러서 고르기 '
@@ -246,13 +263,14 @@ def layout(**_):
                     dbc.Button('덮어쓰기', id='ld-up-apply', size='sm', color='danger', className='me-2'),
                     dbc.Button('취소', id='ld-up-cancel', size='sm', color='secondary', outline=True),
                 ], id='ld-up-actions', style={'display': 'none'}, className='mt-1'),
-            ]),
+            ])),
         ], className='py-2'), className='mb-2'),
         dcc.Download(id='ld-ver-dl'),
         dcc.Loading(dbc.Alert(id='ld-msg', is_open=False, dismissable=True, className='py-2 small'), type='dot'),
         html.Div([
             html.Span(id='ld-count', className='small text-muted me-auto'),
             html.Span(id='ld-picked', className='small me-2'),
+            html.Span(id='ld-edit-tools', style={'display': 'none'}, children=html.Span(className='d-inline-flex gap-1', children=[
             dbc.Button([html.I(className='bi bi-person-dash me-1'), '명단에서 빼기'], id='ld-delete', size='sm',
                        color='danger', outline=True, className='me-1', disabled=True,
                        title='고른 사람을 이 기준일 명단에서 뺍니다 — 사람·기록은 지우지 않고, 다른 기준일 명단도 그대로. '
@@ -266,20 +284,21 @@ def layout(**_):
                 dbc.Button('편제 순', id='ld-order-reset', size='sm', color='secondary', outline=True,
                            title='이 기준일부터 명단 순서를 조직 편제 순으로 되돌립니다 (이 기준일에 직접 옮긴 순서를 지움)'),
             ], className='me-1'),
+            ])),
             dbc.Button([html.I(className='bi bi-layout-three-columns me-1'), '칸 고르기'], id='lc-open', size='sm',
                        color='secondary', outline=True, className='me-1',
                        title='이 기준일 표에 보일 칸을 고르고, 필요한 칸을 더합니다 (기준일마다 따로)'),
             dbc.Button([html.I(className='bi bi-file-earmark-excel me-1'), '엑셀 내보내기'], id='lx-open', size='sm',
                        color='primary', title='기준일 전체 명단 — 화면의 칸 그대로, 필요하면 항목을 더해서 (파일 이름 날짜는 기준일)'),
         ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
-        html.Div([
+        html.Div(id='ld-add-row', style={'display': 'none'}, children=html.Div(className='d-flex align-items-center flex-wrap gap-1 mb-2', children=[
             dcc.Dropdown(id='ld-add-person', multi=True, placeholder='명단에 넣을 사람 — 이름·사번·Knox ID 로 찾기 (이 앱의 사람 + People in SAIT 임직원 전체)',
                          style={'minWidth': '360px'}, className='me-2'),
             dbc.Button([html.I(className='bi bi-person-plus me-1'), '명단에 넣기'], id='ld-add-go', size='sm',
                        color='secondary', outline=True),
-        ], className='d-flex align-items-center flex-wrap gap-1 mb-2'),
+        ])),
         dash_table.DataTable(
-            id='ld-table', data=[], row_selectable='multi', selected_row_ids=[], page_action='none', editable=True,
+            id='ld-table', data=[], row_selectable='multi', selected_row_ids=[], page_action='none', editable=False,
             sort_action='native', filter_action='native', markdown_options={'link_target': '_self'},
             columns=[{'id': c, 'name': c, **({'editable': False} if c in leaders.COMPUTED else {})}
                      for c in leaders.DEFAULT_COLUMNS]
@@ -421,6 +440,82 @@ def _versions(day):
     have = {str(r['person_id']) for r in rows}
     adds = [{'label': c['label'], 'value': c['id']} for c in leaders.people_choices() if str(c['id']) not in have]
     return (opts, [head, note, cmp], show if v else hide, show if v else hide, show, adds, [], False, show, show)
+
+
+# ── 조회 / 수정 — 기준일을 고르면 조회, '수정'을 눌러야 고친다 ─────────────────────
+
+@callback(Output('ld-mode', 'data'), Output('ld-start-modal', 'is_open'), Output('ld-start-body', 'children'),
+          Output('ld-start-prev', 'style'),
+          Output('ld-msg', 'children', allow_duplicate=True), Output('ld-msg', 'is_open', allow_duplicate=True),
+          Output('ld-msg', 'color', allow_duplicate=True), Output('ld-refresh', 'data', allow_duplicate=True),
+          Input('ld-date', 'value'), Input('ld-edit', 'n_clicks'), Input('ld-edit-done', 'n_clicks'),
+          Input('ld-start-prev', 'n_clicks'), Input('ld-start-keep', 'n_clicks'), Input('ld-start-cancel', 'n_clicks'),
+          State('ld-ver-note', 'value'), State('ld-refresh', 'data'), prevent_initial_call=True)
+def set_mode(day, _e, _d, _p, _k, _c, note, r):
+    """기준일을 바꾸면 조회로. '수정' — 오늘이거나 그날 확정본이 있으면 바로, 없으면 직전 기준일 명단을 불러올지 묻는다.
+    '수정 마침' — 오늘이 아니면 보이는 명단을 그 기준일 확정본으로 저장."""
+    nu = no_update
+    trig = ctx.triggered_id
+    day = day or date.today().isoformat()
+    if trig == 'ld-date':
+        return 'view', False, nu, nu, nu, nu, nu, nu
+    if not (ctx.triggered and ctx.triggered[0]['value']):
+        return (nu,) * 8
+    try:
+        if trig == 'ld-edit':
+            st = leader_versions.start_edit(day)
+            if st['today'] or st['has']:
+                return 'edit', False, nu, nu, nu, nu, nu, nu
+            body = [html.P(f"{day} 기준으로 저장된 명단(확정본)이 없습니다."),
+                    html.Ul([
+                        html.Li([html.B('직전 기준일 명단 불러와 수정'), f" — {st['previous']} 명단을 이 기준일 명단으로 불러온 뒤 고칩니다 "
+                                 '(사람·칸 값을 그 명단에 맞춤).'] if st['previous'] else
+                                [html.B('직전 기준일 명단 없음'), ' — 이 날짜 앞에 저장된 기준일이 없습니다.']),
+                        html.Li([html.B('지금 계산된 명단으로 수정'), ' — 보직·직책 이력으로 계산해 지금 보이는 명단을 그대로 고칩니다.']),
+                    ], className='mb-1'),
+                    html.Div('어느 쪽이든 고친 내용은 그날 걸친 보직·직책 기간에 저장되어 이후 기준일에도 이어집니다. '
+                             '"수정 마침"을 누르면 이 기준일 확정본으로 저장됩니다.', className='small text-muted')]
+            return nu, True, body, {} if st['previous'] else {'display': 'none'}, nu, nu, nu, nu
+        if trig == 'ld-start-cancel':
+            return nu, False, nu, nu, nu, nu, nu, nu
+        if trig == 'ld-start-keep':
+            return 'edit', False, nu, nu, nu, nu, nu, nu
+        if trig == 'ld-start-prev':
+            res = leader_versions.load_previous(day, by=auth.current_name())
+            msg = f"{res['from']} 명단을 {day} 기준으로 불러왔습니다 ({res['count']}명) — 고친 뒤 '수정 마침'을 누르세요."
+            if res['errors']:
+                msg += ' 못 옮긴 것: ' + ' / '.join(res['errors'][:5])
+            return 'edit', False, nu, nu, msg, True, 'warning' if res['errors'] else 'success', (r or 0) + 1
+        if trig == 'ld-edit-done':
+            if _is_today(day):
+                return 'view', False, nu, nu, '수정을 마쳤습니다 — 오늘 명단은 고친 즉시 저장됩니다.', True, 'success', nu
+            prev = leader_versions.get(day)
+            v = leader_versions.keep(day, by=auth.current_name(), note=note or (prev['note'] if prev else ''))
+            return ('view', False, nu, nu, f"수정을 마치고 {day} 기준 확정본으로 저장했습니다 ({v['count']}명).", True,
+                    'success', (r or 0) + 1)
+    except ValueError as e:
+        return nu, False, nu, nu, str(e), True, 'warning', nu
+    return (nu,) * 8
+
+
+@callback(Output('ld-table', 'editable'), Output('ld-table', 'hidden_columns'), Output('ld-edit', 'style'),
+          Output('ld-edit-done', 'style'), Output('ld-edit-tools', 'style'), Output('ld-add-row', 'style'),
+          Output('ld-up-wrap', 'style'), Output('ld-mode-note', 'children'),
+          Input('ld-mode', 'data'), Input('ld-date', 'value'))
+def show_mode(mode, day):
+    """조회: 표를 잠그고 ✎·빼기·순서·넣기·엑셀 덮어쓰기를 숨긴다. 수정: 모두 보인다."""
+    hide, show = {'display': 'none'}, {}
+    when = '오늘' if _is_today(day) else day
+    if mode == 'edit':
+        note = dbc.Alert([html.I(className='bi bi-pencil-square me-1'), html.B(f'{when} 기준 명단 수정 중'),
+                          ' — 칸을 고치면 바로 저장되고 그날부터 이후 기준일에도 이어집니다 (보직·직책 기간). '
+                          + ('다 고쳤으면 "수정 마침".' if _is_today(day) else
+                             '다 고쳤으면 "수정 마침"(이 기준일 확정본으로 저장).')],
+                         color='warning', className='py-1 px-2 mb-0 small')
+        return True, [], hide, show, show, show, show, note
+    note = html.Div([html.I(className='bi bi-eye me-1'), f'{when} 기준 명단 조회 중 — 고치려면 "수정"을 누르세요.'],
+                    className='text-muted')
+    return False, [_EDIT], show, hide, hide, hide, hide, note
 
 
 @callback(Output('ld-date', 'value'), Output('ld-ver', 'value'), Input('ld-ver', 'value'), Input('ld-today', 'n_clicks'),
@@ -678,11 +773,11 @@ def pick_option(clicks, labels):
           Output('le-terms-msg', 'children'), Output('le-orig', 'data'),
           Output('le-person', 'style'), Output('le-term-form', 'style'),
           Input('ld-table', 'active_cell'), State('ld-table', 'derived_viewport_data'), State('ld-table', 'data'),
-          State('ld-table', 'columns'), State('ld-date', 'value'), prevent_initial_call=True)
-def open_row_editor(cell, view, rows, columns, day):
+          State('ld-table', 'columns'), State('ld-date', 'value'), State('ld-mode', 'data'), prevent_initial_call=True)
+def open_row_editor(cell, view, rows, columns, day, mode='edit'):
     """줄 맨 앞 ✎ 를 누르면 그 줄의 칸을 입력 칸으로 (표 칸을 바로 고치기보다 한글 입력·날짜 고르기가 편하게)."""
     nu = no_update
-    if not cell or cell.get('column_id') != _EDIT:
+    if not cell or cell.get('column_id') != _EDIT or mode != 'edit':  # 조회 중에는 ✎ 를 숨긴다
         return (nu,) * 13
     shown = view if view is not None else rows
     rid = cell.get('row_id')

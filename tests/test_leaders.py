@@ -686,6 +686,31 @@ def test_version_overwrite_value_by_value():
     assert (got['가리더']['CL'], got['가리더']['과제구분']) == ('CL3', '선행')
 
 
+def test_edit_day_without_version_loads_previous():
+    """확정본이 없는 기준일을 고치려 하면 직전 기준일 명단을 불러올 수 있다 — 그날 명단을 직전 확정본과 같게
+    (빠진 사람은 그날부터 빼고, 칸 값도), 그날 확정본도 저장."""
+    from services import leader_terms, leader_versions, store
+    a = store.create_person('가리더', role='leader', source_id='L1', position='CL3')
+    b = store.create_person('나리더', role='leader', source_id='L2', position='CL3')
+    for p in (a, b):
+        leader_terms.add_term(p['id'], leader_terms.POST, '팀장', '2024-01-01', '', org_levels={1: 'AI센터'}, layer=1)
+    leader_terms.set_cell('2026-01-01', a['id'], '과제구분', '선행')
+    leader_terms.set_cell('2026-01-01', b['id'], '과제구분', '양산')
+    leader_versions.save('2026-01-01')
+    leader_terms.leave([b['id']], '2026-01-01')  # 확정본 저장 뒤에 나리더를 뺐다 (기간에서)
+    leader_terms.set_cell('2026-01-01', a['id'], '과제구분', '기초')
+    st = leader_versions.start_edit('2026-03-01')
+    assert st == {'day': '2026-03-01', 'today': False, 'has': False, 'previous': '2026-01-01'}
+    r = leader_versions.load_previous('2026-03-01', by='나')
+    assert r['from'] == '2026-01-01' and r['count'] == 2 and not r['errors']
+    got = {x['성명']: x for x in leader_versions.rows_for('2026-03-01')[0]}
+    assert sorted(got) == ['가리더', '나리더'] and got['가리더']['과제구분'] == '선행'
+    assert leader_versions.get('2026-03-01')['note'] == '2026-01-01 명단을 불러옴'
+    assert leader_versions.start_edit('2026-03-01')['has']
+    with pytest.raises(ValueError, match='이전에 저장된'):
+        leader_versions.load_previous('2025-06-01')
+
+
 def test_rename_columns(tmp_path, monkeypatch):
     from services import excel_import, leader_versions, leaders, store
     monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
