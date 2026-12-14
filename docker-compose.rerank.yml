@@ -1,44 +1,45 @@
-# exec_org/docker-compose.yml 옆에 저장하는 추가 Compose 파일.
-# 실행 (People in SAIT 네트워크를 쓰는 경우):
-#   docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d rerank-server
-#   docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d --force-recreate app
+# CPU 전용 rerank 서버. GPU 장치/드라이버를 요청하지 않는다.
+# 실행 전 .env 설정 및 사내/오프라인 빌드: README.md 의 'CPU 재순위 서버' 참고.
+# docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d --build rerank-server
+# 모델 로딩 완료 후:
+# docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d --force-recreate app
 # People 네트워크를 쓰지 않으면 -f docker-compose.people-net.yml 을 뺀다.
-#
-# 기존 .env 에 추가:
-#   RERANK_API_URL=http://rerank-server:7150/rerank
-#   RERANK_MODEL=bge-reranker-v2-m3
-#
-# NVIDIA GPU 및 NVIDIA Container Toolkit 필요.
-# GPU 번호와 메모리 비율은 서버의 여유 자원에 맞춰 조정한다.
-# 첫 실행 시 Hugging Face 모델을 내려받으므로 네트워크 접근이 필요하다.
-# 오프라인 환경에서는 모델 파일을 먼저 반입하고 마운트 및 --model 경로를 바꾼다.
 
 services:
   rerank-server:
-    image: vllm/vllm-openai:v0.11.2
+    build:
+      context: .
+      dockerfile: deploy/rerank/Dockerfile
+      args:
+        PIP_INDEX_URL: ${RERANK_PIP_INDEX_URL-http://repository.samsungds.net/repository/proxy-pypi-files.pythonhosted.org/simple}
+        PIP_TRUSTED_HOST: ${RERANK_PIP_TRUSTED_HOST-repository.samsungds.net}
+        TORCH_INDEX_URL: ${RERANK_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+        HTTP_PROXY: ${RERANK_BUILD_HTTP_PROXY-http://12.26.204.100:8080}
+        HTTPS_PROXY: ${RERANK_BUILD_HTTPS_PROXY-http://12.26.204.100:8080}
+        NO_PROXY: localhost,127.0.0.1,repository.samsungds.net
+    image: exec-org-rerank:cpu
     restart: unless-stopped
-    shm_size: "1gb"
+    cpus: ${RERANK_CPUS:-4.0}
+    mem_limit: ${RERANK_MEMORY_LIMIT:-6g}
+    environment:
+      HF_HOME: /models/cache
+      RERANK_MODEL_PATH: ${RERANK_MODEL_PATH:-BAAI/bge-reranker-v2-m3}
+      RERANK_MODEL: ${RERANK_MODEL:-bge-reranker-v2-m3}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_LOCAL_FILES_ONLY: ${RERANK_LOCAL_FILES_ONLY:-0}
+      RERANK_CPU_THREADS: ${RERANK_CPU_THREADS:-4}
+      RERANK_BATCH_SIZE: ${RERANK_BATCH_SIZE:-4}
+      RERANK_MAX_TOKENS: ${RERANK_MAX_TOKENS:-512}
+      TOKENIZERS_PARALLELISM: "false"
     volumes:
-      - ./models/huggingface:/root/.cache/huggingface
-    command:
-      - --model
-      - BAAI/bge-reranker-v2-m3
-      - --served-model-name
-      - bge-reranker-v2-m3
-      - --runner
-      - pooling
-      - --host
-      - 0.0.0.0
-      - --port
-      - "7150"
-      - --max-model-len
-      - "8192"
-      - --gpu-memory-utilization
-      - "0.2"
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["0"]
-              capabilities: [gpu]
+      - rerank_model_cache:/models/cache
+      - ./models/rerank:/models/local:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7150/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+
+volumes:
+  rerank_model_cache:

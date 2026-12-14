@@ -200,6 +200,13 @@ def _semantic(query, allowed, limit=100):
     return sorted(found.values(), key=lambda h: -h['semantic'])
 
 
+def _rerank_int(name, default, low, high):
+    try:
+        return max(low, min(high, int(os.environ.get(name, default))))
+    except (ValueError, TypeError):
+        return default
+
+
 def _rerank(query, items):
     url = os.environ.get('RERANK_API_URL', '').strip()
     if not url or not items:
@@ -208,7 +215,11 @@ def _rerank(query, items):
     key = os.environ.get('RERANK_API_KEY', '').strip()
     if key:
         headers['Authorization'] = 'Bearer ' + key
-    documents = [h['material']['title'] + '\n' + '\n'.join(e['text'][:1500] for e in h['evidence'][:3]) for h in items]
+    # CPU에서도 요청량을 제한하고, 재평가하지 않은 나머지 후보는 RRF 순서로 유지한다.
+    candidates = items[:_rerank_int('RERANK_CANDIDATES', 20, 1, 60)]
+    chars = _rerank_int('RERANK_DOCUMENT_CHARS', 1800, 256, 5000)
+    documents = [(h['material']['title'] + '\n' + '\n'.join(e['text'][:1500] for e in h['evidence'][:3]))[:chars]
+                 for h in candidates]
     try:
         response = requests.post(url, json={'model': os.environ.get('RERANK_MODEL', 'bge-reranker-v2-m3'),
             'query': query, 'documents': documents, 'top_n': len(documents)}, headers=headers, timeout=(5, 25))
@@ -218,7 +229,7 @@ def _rerank(query, items):
         ranked, used = [], set()
         for result in results:
             index, score = result['index'], float(result.get('relevance_score', result.get('score')))
-            if type(index) is not int or index < 0 or index >= len(items) or index in used or not math.isfinite(score):
+            if type(index) is not int or index < 0 or index >= len(candidates) or index in used or not math.isfinite(score):
                 raise ValueError('invalid rank')
             used.add(index)
             ranked.append({**items[index], 'rerank_score': score})
