@@ -159,6 +159,66 @@ def test_reranker_reorders_and_failure_preserves_results(monkeypatch):
     assert fallback['items'][0]['material']['id'] == original[0]['material']['id'] and fallback['notices']
 
 
+def _rerank_items(n=30):
+    return [{'material': {'id': str(i), 'title': '검토안'},
+             'evidence': [{'text': '예산 검토 ' * 1000}]} for i in range(n)]
+
+
+def test_cpu_rerank_contract_limits_payload_and_preserves_tail(monkeypatch):
+    from deploy.rerank.server import create_app
+    original = _rerank_items()
+    def score(query, documents):
+        assert query == '예산' and len(documents) == 20
+        assert all(len(d) <= 1800 for d in documents)
+        return list(range(len(documents)))
+    server = create_app(score).test_client()
+    class Response:
+        def __init__(self, response):
+            self.response = response
+        def raise_for_status(self):
+            assert self.response.status_code == 200
+        def json(self):
+            return self.response.json
+    monkeypatch.setenv('RERANK_API_URL', 'http://rerank-server:7150/rerank')
+    monkeypatch.setenv('RERANK_CANDIDATES', '20')
+    monkeypatch.setenv('RERANK_DOCUMENT_CHARS', '1800')
+    monkeypatch.setattr(retrieval.requests, 'post', lambda url, json, headers, **kw:
+                        Response(server.post('/rerank', json=json, headers=headers)))
+    ranked, notice = retrieval._rerank('예산', original)
+    assert not notice
+    assert [h['material']['id'] for h in ranked[:20]] == [str(i) for i in reversed(range(20))]
+    assert ranked[20:] == original[20:]
+
+
+def test_rerank_rejects_indices_outside_sent_candidates(monkeypatch):
+    original = _rerank_items()
+    monkeypatch.setenv('RERANK_API_URL', 'http://rerank.local')
+    monkeypatch.setenv('RERANK_CANDIDATES', '10')
+    class Response(FakeResp):
+        def raise_for_status(self):
+            pass
+    monkeypatch.setattr(retrieval.requests, 'post', lambda *a, **k:
+                        Response({'results': [{'index': 12, 'relevance_score': 1}]}))
+    result, notice = retrieval._rerank('예산', original)
+    assert result == original and notice
+
+
+@pytest.mark.parametrize('value,expected', [('invalid', 20), ('0', 1), ('999', 60)])
+def test_rerank_candidate_configuration_is_bounded(monkeypatch, value, expected):
+    monkeypatch.setenv('RERANK_CANDIDATES', value)
+    assert retrieval._rerank_int('RERANK_CANDIDATES', 20, 1, 60) == expected
+
+
+def test_cpu_rerank_timeout_preserves_all_candidates(monkeypatch):
+    original = _rerank_items()
+    monkeypatch.setenv('RERANK_API_URL', 'http://rerank.local')
+    def timeout(*args, **kwargs):
+        raise retrieval.requests.Timeout('CPU busy')
+    monkeypatch.setattr(retrieval.requests, 'post', timeout)
+    result, notice = retrieval._rerank('예산', original)
+    assert result == original and notice
+
+
 def test_grounded_answer_rejects_invented_citations_and_quotes(monkeypatch):
     task = store.create_task('검토')
     _file(task)

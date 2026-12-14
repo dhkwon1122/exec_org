@@ -123,6 +123,76 @@ python app.py                # http://localhost:8050
 
 기존 `/references`는 문서 합치기·나누기·전체 버전 관리 화면으로 계속 사용할 수 있다.
 
+### CPU 재순위 서버
+
+GPU가 이미 LLM/임베딩에 사용 중이면 `docker-compose.rerank.yml`로 **CPU 전용** 재순위 서버를 실행한다.
+기존 GPU 임베딩 서버는 그대로 사용하며, 문서를 다시 임베딩할 필요는 없다. 이 서버는 CPU용 PyTorch와
+`BAAI/bge-reranker-v2-m3`를 사용한다. 기본 자원 상한은 CPU 4개·메모리 6GiB이며 실제 사용 가능한
+자원에 맞춰 `.env`의 `RERANK_CPUS`, `RERANK_CPU_THREADS`, `RERANK_MEMORY_LIMIT`을 조정한다.
+앱 이미지와 별도로 빌드하므로 앱의 Python 의존성에 PyTorch를 추가하지 않는다.
+
+기존 `.env`에 추가한다.
+
+```env
+RERANK_API_URL=http://rerank-server:7150/rerank
+RERANK_MODEL=bge-reranker-v2-m3
+RERANK_CANDIDATES=20
+RERANK_DOCUMENT_CHARS=1800
+```
+
+후보는 기본 상위 20개만 재평가하고 나머지는 RRF 순서로 뒤에 남긴다. 각 후보는 제목+본문 1,800자,
+모델 입력은 질문+문서 합계 512토큰으로 제한한다. CPU가 느리면 `RERANK_CANDIDATES=10`으로 낮춘다.
+동시 추론은 한 건으로 제한하고, 서버가 바쁘거나 오류/25초 응답 제한이 발생하면 앱은 기존 순서를
+보여 준다. 모델 점수는 관련도 순서를 정하는 값이며 정답 확률이 아니다. 실제 속도·품질은 운영 질문으로 측정한다.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d --build rerank-server
+docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml logs -f rerank-server
+# 모델 로딩 후 healthz가 ready인지 확인 (Ctrl+C는 로그 보기만 종료)
+docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml exec rerank-server python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:7150/healthz').read().decode())"
+# .env 변경 반영에는 restart가 아닌 앱 재생성이 필요
+docker compose -f docker-compose.yml -f docker-compose.people-net.yml -f docker-compose.rerank.yml up -d --force-recreate app
+```
+
+People 네트워크를 사용하지 않으면 모든 명령에서 `-f docker-compose.people-net.yml`을 뺀다.
+API는 Docker 내부 포트 7150에서만 제공한다. `RERANK_API_KEY`를 지정하면 서버와 앱에 같은 값이 전달된다.
+앱에서 실제 연결을 확인한다.
+
+```bash
+docker compose exec -T app python - <<'PY'
+import os
+import requests
+headers = {}
+if os.environ.get('RERANK_API_KEY'):
+    headers['Authorization'] = 'Bearer ' + os.environ['RERANK_API_KEY']
+r = requests.post(os.environ['RERANK_API_URL'], headers=headers, json={
+    'model': os.environ.get('RERANK_MODEL', 'bge-reranker-v2-m3'),
+    'query': '조직개편이 보류된 이유',
+    'documents': ['충원 계획 미확정으로 조직개편을 보류했다.', '다음 주 출장 안내'],
+    'top_n': 2,
+}, timeout=25)
+r.raise_for_status()
+print(r.json())
+PY
+```
+
+**사내망/오프라인 준비**: 빌드는 기본적으로 앱과 같은 사내 PyPI/프록시/`certs/` 인증서를 사용한다.
+CPU용 `torch==2.8.0+cpu`는 별도 인덱스 `https://download.pytorch.org/whl/cpu`에서 받는다.
+이 주소에 접근할 수 없으면 해당 wheel과 의존성을 제공하는 사내 미러를 `RERANK_TORCH_INDEX_URL`로 지정한다.
+완전 폐쇄망에서는 네트워크가 되는 동일 아키텍처의 빌드 환경에서 이미지를 빌드하여 `docker save`/`docker load`로
+반입하고, 위 실행 명령에서 `--build`를 빼고 `--no-build --pull never`를 사용한다.
+사외에서 빌드할 때는 `RERANK_PIP_INDEX_URL`, `RERANK_PIP_TRUSTED_HOST`,
+`RERANK_BUILD_HTTP_PROXY`, `RERANK_BUILD_HTTPS_PROXY`를 빈 값으로 지정하면 공용 PyPI를 사용한다.
+
+모델은 첫 시작 시 Hugging Face에서 받아 `rerank_model_cache` 볼륨에 유지한다.
+인터넷 접근이 안 되는 운영 서버에서는 별도 연결 환경에서 **모델 저장소 전체**(가중치·config·토크나이저 파일)를
+받아 호스트 `./models/rerank/`로 반입하고 `.env`에 아래를 추가한다. 모델 파일은 Git과 Docker 빌드 컨텍스트에서 제외된다.
+
+```env
+RERANK_MODEL_PATH=/models/local
+RERANK_LOCAL_FILES_ONLY=1
+```
+
 운영 `.env` 의 `EMBED_BASE_URL`, `EMBED_API_KEY` 를 기존 BGE-M3 서버에 맞춘 뒤 앱을 재배포한다.
 업무 DB 는 `EXEC_ORG_DATABASE_URL` 이며, `DATABASE_URL` 은 사용자 계정 DB 이므로 서로 바꾸지 않는다.
 

@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 data/
 backups/
+models/
 certs/*.crt
 certs/*.pem
 certs/*.key
