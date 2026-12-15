@@ -93,3 +93,37 @@ def test_link_mail_reuses_task_record_or_creates_one():
         schedule_records.link_mail(e['id'], mid3)
     with pytest.raises(ValueError):
         schedule_records.link_mail(9999, mid3)
+
+
+def test_search_finds_schedules_outside_two_weeks_by_text_or_date():
+    near = schedules.save({'date': '2026-11-27', 'title': '사업계획 보고'})
+    far = schedules.save({'date': '2026-03-05', 'title': '사업계획 착수 보고', 'location': '대회의실'})
+    people = schedules.save({'date': '2026-03-05', 'title': '면담'}, owner='people')
+    found = schedule_records.search_schedules('사업계획', '2026-11-26')
+    assert [x['id'] for x in found] == [near['id'], far['id']]  # 메일 날짜에 가까운 일정 먼저
+    assert [x['id'] for x in schedule_records.search_schedules('대회의실', '2026-11-26')] == [far['id']]
+    by_day = {x['id'] for x in schedule_records.search_schedules('3/5', '2026-11-26')}
+    assert by_day == {far['id'], people['id']}  # 날짜만 치면 그날 일정(두 사람 모두)
+    assert {x['id'] for x in schedule_records.search_schedules('2026-03-05')} == by_day
+    assert schedule_records.search_schedules('', '2026-11-26') == []
+    assert schedule_records.search_schedules('13/40', '2026-11-26') == []
+    assert schedule_records.schedule_label(far, full_date=True) == '원장님 · 2026-03-05 사업계획 착수 보고'
+
+
+def test_inbox_schedule_dropdown_adds_search_results(monkeypatch):
+    import app  # noqa: F401
+    from pages import inbox
+    near = schedules.save({'date': '2026-11-27', 'title': '사업계획 보고'})
+    far = schedules.save({'date': '2026-03-05', 'title': '사업계획 착수 보고'})
+    mid = _mail('사업계획 보고 자료', '첨부')
+    monkeypatch.setattr(inbox, 'ctx', type('C', (), {'triggered_id': 'ib-sel'})())
+    opts, value, _ = inbox.render_sched_links(mid, 0, None, None, [])
+    assert [o['value'] for o in opts] == [near['id']] and value is None
+    monkeypatch.setattr(inbox, 'ctx', type('C', (), {'triggered_id': 'ib-link-sched'})())
+    opts, value, linked = inbox.render_sched_links(mid, 0, '3/5', far['id'], [])
+    assert [o['value'] for o in opts] == [near['id'], far['id']] and '3/5' in opts[1]['search']
+    assert '2주 밖' in opts[1]['label'] and value is inbox.no_update and linked is inbox.no_update
+    # 검색어를 바꿔도 이미 고른 일정은 목록에 남는다
+    keep = {'label': 'x', 'value': far['id']}
+    opts, *_ = inbox.render_sched_links(mid, 0, '없는일정', far['id'], [keep])
+    assert keep in opts
