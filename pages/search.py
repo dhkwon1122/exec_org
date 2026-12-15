@@ -8,11 +8,20 @@ from urllib.parse import urlencode
 
 import dash
 import dash_bootstrap_components as dbc
-from dash import Input, Output, State, callback, dcc, html
+from dash import Input, Output, State, callback, ctx, dcc, html
 
-from components import doc_ui, search_index_status, ui
+from components import ai_answer, doc_ui, search_index_status, ui
 from components.history_form import people_options
-from services import doc_summary, embed, glossary, graph, mailbox, store
+from services import (
+    doc_summary,
+    embed,
+    glossary,
+    graph,
+    grounded_answers,
+    llm,
+    mailbox,
+    store,
+)
 
 dash.register_page(__name__, path='/search', name='이력 검색', title='업무 기록 · 이력 검색')
 
@@ -26,8 +35,12 @@ def layout(q: str = '', person: str = '', **_):
                 dbc.InputGroup([
                     dbc.InputGroupText(html.I(className='bi bi-search')),
                     dbc.Input(id='s-q', value=q or '', type='search', debounce=True, autoFocus=True,
-                              placeholder='검색어 (여러 단어는 모두 포함, "따옴표"는 구절 검색)'),
-                ], className='mb-2'),
+                              placeholder='검색어 (여러 단어는 모두 포함, "따옴표"는 구절 검색) 또는 질문'),
+                    dbc.Button('AI 답변', id='s-ask', color='primary'),
+                ], className='mb-1'),
+                dbc.Checkbox(id='s-ai-auto', value=True, className='small mb-2',
+                             label='검색하면 찾은 기록·메일·문서로 AI 답변도 만들기',
+                             style={} if llm.is_configured() else {'display': 'none'}),
                 html.Details([html.Summary('상세 검색 조건', className='composer-toggle'), dbc.Row([
                     dbc.Col(dcc.Dropdown(id='s-types', multi=True, placeholder='기록 유형 (전체)',
                                          options=store.ENTRY_TYPES + store.AUTO_ENTRY_TYPES), md=2),
@@ -48,6 +61,7 @@ def layout(q: str = '', person: str = '', **_):
                             md=2, className='d-flex align-items-center flex-wrap'),
                 ], className='g-2 mt-1 mb-3')], open=bool(person), className='mb-3'),
                 dbc.Button('검색 조건 초기화', id='s-reset', color='link', size='sm', className='mb-2 p-0'),
+                dcc.Loading(html.Div(id='s-answer'), delay_show=300),
                 html.Div(id='s-count', className='small text-muted mb-2'),
                 html.Div(id='s-results'),
                 ui.pager('s-page'),
@@ -75,6 +89,29 @@ def layout(q: str = '', person: str = '', **_):
 _FILTERS = [Input('s-q', 'value'), Input('s-types', 'value'), Input('s-person', 'value'), Input('s-author', 'value'),
             Input('s-from', 'value'), Input('s-to', 'value'), Input('s-auto', 'value'), Input('s-sem', 'value'),
             Input('s-graph-on', 'value')]
+
+
+def _open_source(e):
+    return html.A('원본 열기', href=e['href'], target='_blank', rel='noopener noreferrer',
+                  className='small me-3') if e.get('href') else None
+
+
+@callback(Output('s-answer', 'children'), Input('s-ask', 'n_clicks'), Input('s-q', 'value'),
+          State('s-person', 'value'), State('s-from', 'value'), State('s-to', 'value'), State('s-sem', 'value'),
+          State('s-ai-auto', 'value'), prevent_initial_call=True,
+          running=[(Output('s-ask', 'disabled'), True, False)])
+def ask(_click, q, person_id, date_from, date_to, semantic, auto):
+    """검색어를 입력(Enter)하면 찾은 기록·메일·문서를 근거로 AI 가 답한다 (자료 탐색과 같은 근거 검증).
+    자동을 끄면 'AI 답변' 버튼으로만."""
+    automatic = ctx.triggered_id == 's-q' and auto and (q or '').strip() and llm.is_configured()
+    if ctx.triggered_id != 's-ask' and not automatic:
+        return None
+    try:
+        answer = grounded_answers.answer(q or '', 'all', date_from=date_from or '', date_to=date_to or '',
+                                         person_id=person_id, semantic=semantic is not False)
+    except (ValueError, llm.LLMError) as error:
+        return dbc.Alert(str(error), color='light', className='small')
+    return ai_answer.render(answer, _open_source)
 
 
 @callback(Output('s-page', 'active_page'), *_FILTERS, prevent_initial_call=True)
