@@ -505,3 +505,21 @@ def test_deleted_collection_and_missing_version_are_not_silently_expanded():
     assert views[0] == {'display': 'none'}
     text = json.dumps(library._detail(item, 'r999999'), default=lambda o: o.to_plotly_json() if hasattr(o, 'to_plotly_json') else str(o), ensure_ascii=False)
     assert '지정한 버전을 찾지 못했습니다' in text
+
+
+def test_history_search_page_answers_from_records_mail_and_docs(monkeypatch):
+    import app  # noqa: F401
+    from pages import search
+    task = store.create_task('검토')
+    _file(task)
+    monkeypatch.setattr(llm, 'is_configured', lambda: True)
+    monkeypatch.setattr(llm, 'chat', lambda *a, **k: json.dumps({
+        'answer': '충원 계획 확정 전까지 보류 [S1].', 'claims': [{'text': '보류', 'citations': [
+            {'source': 'S1', 'quote': '충원 계획이 확정될 때까지 시행을 보류한다.'}]}]}, ensure_ascii=False))
+    monkeypatch.setattr(search, 'ctx', type('C', (), {'triggered_id': 's-q'})())
+    text = str(search.ask(None, '충원 보류 이유', None, '', '', False, True))
+    assert 'AI 답변' in text and '충원 계획 확정 전까지 보류' in text and '답변 근거' in text
+    assert search.ask(None, '충원 보류 이유', None, '', '', False, False) is None    # 자동 끄면 Enter 로는 안 함
+    monkeypatch.setattr(search, 'ctx', type('C', (), {'triggered_id': 's-ask'})())
+    assert 'AI 답변' in str(search.ask(1, '충원 보류 이유', None, '', '', False, False))  # 버튼은 항상
+    assert '질문을 입력하세요' in str(search.ask(1, '', None, '', '', False, False))
