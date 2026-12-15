@@ -83,8 +83,50 @@ def schedules_near(day: str, days: int = 14, limit: int = 60) -> list[dict]:
     return rows[:limit]
 
 
-def schedule_label(e: dict) -> str:
-    return f"{schedules.OWNERS[e['owner']]} · {e['date'][5:]} {e['start_time'] or ''} {e['title']}".replace('  ', ' ')
+def schedule_label(e: dict, full_date: bool = False) -> str:
+    day = e['date'] if full_date else e['date'][5:]
+    return f"{schedules.OWNERS[e['owner']]} · {day} {e['start_time'] or ''} {e['title']}".replace('  ', ' ')
+
+
+def _query_day(query: str, base: str) -> str | None:
+    """'10/28', '10-28', '10.28', '2026-10-28' 처럼 날짜만 적었으면 그 날짜(연도 없으면 메일 연도)."""
+    import re
+    from datetime import date
+    m = re.fullmatch(r'\s*(?:(\d{2,4})[./-])?(\d{1,2})[./-](\d{1,2})\.?\s*', query or '')
+    if not m:
+        return None
+    year = m.group(1)
+    if year:
+        year = int(year) + (2000 if len(year) == 2 else 0)
+    else:
+        try:
+            year = date.fromisoformat(base).year
+        except (TypeError, ValueError):
+            year = date.today().year
+    try:
+        return date(year, int(m.group(2)), int(m.group(3))).isoformat()
+    except ValueError:
+        return None
+
+
+def search_schedules(query: str, mail_date: str = '', limit: int = 30) -> list[dict]:
+    """드롭다운 검색 — 메일 날짜 앞뒤 2주 밖의 원장님·피플팀장 일정도 제목·장소·참석자·내용 또는 날짜로 찾는다.
+    메일 날짜에 가까운 일정이 먼저."""
+    from datetime import date
+    query = (query or '').strip()
+    if not query:
+        return []
+    day = _query_day(query, mail_date)
+    if day:
+        rows = [e for owner in schedules.OWNERS for e in schedules.list_range(day, day, owner)]
+    else:
+        rows = [e for owner in schedules.OWNERS for e in schedules.search(query, limit=200, owner=owner)]
+    try:
+        base = date.fromisoformat(mail_date)
+    except (TypeError, ValueError):
+        base = date.today()
+    rows.sort(key=lambda e: (abs((date.fromisoformat(e['date']) - base).days), e['date'], e['start_time']))
+    return rows[:limit]
 
 
 def link_mail(schedule_id: int, mail_id: int, by: str = '', task_id: int | None = None) -> dict:

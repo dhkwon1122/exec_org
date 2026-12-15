@@ -179,7 +179,7 @@ def layout(mail=None, q=None, **_):
                                  className='fw-semibold small mb-1'),
                         html.Div(id='ib-sched-linked', className='mb-1'),
                         dbc.Row([
-                            dbc.Col(dcc.Dropdown(id='ib-link-sched', placeholder='원장님·피플팀장 일정 (메일 날짜 앞뒤 2주)'),
+                            dbc.Col(dcc.Dropdown(id='ib-link-sched', placeholder='메일 날짜 앞뒤 2주 일정 · 그 밖은 제목이나 10/28 처럼 검색'),
                                     md=8),
                             dbc.Col(dbc.Button('일정에 연결', id='ib-link-sched-go', color='secondary', outline=True,
                                                className='w-100'), md=4),
@@ -912,14 +912,32 @@ def record_report(_a, _w, sel, task_id, stage, n):
 
 
 @callback(Output('ib-link-sched', 'options'), Output('ib-link-sched', 'value'), Output('ib-sched-linked', 'children'),
-          Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
-def render_sched_links(sel, _):
+          Input('ib-sel', 'data'), Input('ib-refresh', 'data'), Input('ib-link-sched', 'search_value'),
+          State('ib-link-sched', 'value'), State('ib-link-sched', 'options'))
+def render_sched_links(sel, _, query, value, current):
+    """메일 날짜 앞뒤 2주 일정을 기본으로 보이고, 검색어(제목·장소·참석자 또는 10/28 같은 날짜)를 치면
+    그 밖의 일정도 찾아 붙인다."""
     m = mailbox.get_mail(sel) if sel else None
     if m is None:
         return [], None, None
     linked = schedule_records.linked_schedules(m)
-    opts = [{'label': schedule_records.schedule_label(e), 'value': e['id']}
-            for e in schedule_records.schedules_near(m['mail_date']) if e['id'] not in {x['id'] for x in linked}]
+    skip = {x['id'] for x in linked}
+    mail_day = (m['mail_date'] or '')[:10]
+    near = [e for e in schedule_records.schedules_near(mail_day) if e['id'] not in skip]
+    opts = [{'label': schedule_records.schedule_label(e), 'value': e['id']} for e in near]
+    searching = ctx.triggered_id == 'ib-link-sched'
+    if searching and (query or '').strip():
+        shown = {e['id'] for e in near}
+        # 날짜로 찾으면 라벨에 그 글자가 없어 화면에서 걸러지므로 검색어를 search 에 함께 넣는다.
+        opts += [{'label': schedule_records.schedule_label(e, full_date=True) + ' (2주 밖)', 'value': e['id'],
+                  'search': schedule_records.schedule_label(e, full_date=True) + ' ' + query}
+                 for e in schedule_records.search_schedules(query, mail_day)
+                 if e['id'] not in shown and e['id'] not in skip]
+    if searching:
+        # 고른 일정이 검색어를 바꿔도 목록에서 사라지지 않게
+        if value and value not in {o['value'] for o in opts}:
+            opts += [o for o in current or [] if o['value'] == value]
+        return opts, no_update, no_update
     view = html.Div([html.Div([html.I(className='bi bi-calendar-check me-1 text-success'),
                                dcc.Link(schedule_records.schedule_label(e),
                                         href=f"/calendar?tab={'director' if e['owner'] == 'director' else 'people'}")],
