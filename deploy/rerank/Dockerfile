@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 ARG PIP_INDEX_URL
 ARG PIP_TRUSTED_HOST
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+ARG TORCH_INDEX_URL
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 ARG NO_PROXY
@@ -33,10 +33,12 @@ RUN groupadd --gid 10001 rerank \
     && useradd --uid 10001 --gid rerank --create-home --shell /usr/sbin/nologin rerank \
     && mkdir -p /models/cache /models/local \
     && chown -R rerank:rerank /models /app
-# CPU 전용 wheel을 사용한다. 앱 이미지에는 torch/transformers를 설치하지 않는다.
-RUN pip install --index-url "$TORCH_INDEX_URL" \
-      ${PIP_TRUSTED_HOST:+--trusted-host "$PIP_TRUSTED_HOST"} 'torch==2.8.0+cpu' \
-    && pip install \
+# 기본 pip 인덱스에서 PyTorch를 설치하고, 별도 미러가 지정되면 해당 인덱스를 사용한다.
+RUN torch_index_url="${TORCH_INDEX_URL:-$PIP_INDEX_URL}" \
+    && python -m pip install \
+      ${torch_index_url:+--index-url "$torch_index_url"} \
+      ${PIP_TRUSTED_HOST:+--trusted-host "$PIP_TRUSTED_HOST"} 'torch==2.8.0' \
+    && python -m pip install \
       ${PIP_INDEX_URL:+--index-url "$PIP_INDEX_URL"} \
       ${PIP_TRUSTED_HOST:+--trusted-host "$PIP_TRUSTED_HOST"} \
       -r requirements.txt

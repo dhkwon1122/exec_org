@@ -13,7 +13,7 @@ services:
       args:
         PIP_INDEX_URL: ${RERANK_PIP_INDEX_URL-http://repository.samsungds.net/repository/proxy-pypi-files.pythonhosted.org/simple}
         PIP_TRUSTED_HOST: ${RERANK_PIP_TRUSTED_HOST-repository.samsungds.net}
-        TORCH_INDEX_URL: ${RERANK_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+        TORCH_INDEX_URL: ${RERANK_TORCH_INDEX_URL:-}
         HTTP_PROXY: ${RERANK_BUILD_HTTP_PROXY-http://12.26.204.100:8080}
         HTTPS_PROXY: ${RERANK_BUILD_HTTPS_PROXY-http://12.26.204.100:8080}
         NO_PROXY: localhost,127.0.0.1,repository.samsungds.net

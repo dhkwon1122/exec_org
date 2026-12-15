@@ -126,8 +126,8 @@ python app.py                # http://localhost:8050
 ### CPU 재순위 서버
 
 GPU가 이미 LLM/임베딩에 사용 중이면 `docker-compose.rerank.yml`로 **CPU 전용** 재순위 서버를 실행한다.
-기존 GPU 임베딩 서버는 그대로 사용하며, 문서를 다시 임베딩할 필요는 없다. 이 서버는 CPU용 PyTorch와
-`BAAI/bge-reranker-v2-m3`를 사용한다. 기본 자원 상한은 CPU 4개·메모리 6GiB이며 실제 사용 가능한
+기존 GPU 임베딩 서버는 그대로 사용하며, 문서를 다시 임베딩할 필요는 없다. 이 서버는 PyTorch로
+`BAAI/bge-reranker-v2-m3`를 CPU에서 실행한다. 기본 자원 상한은 CPU 4개·메모리 6GiB이며 실제 사용 가능한
 자원에 맞춰 `.env`의 `RERANK_CPUS`, `RERANK_CPU_THREADS`, `RERANK_MEMORY_LIMIT`을 조정한다.
 앱 이미지와 별도로 빌드하므로 앱의 Python 의존성에 PyTorch를 추가하지 않는다.
 
@@ -177,8 +177,10 @@ PY
 ```
 
 **사내망/오프라인 준비**: 빌드는 기본적으로 앱과 같은 사내 PyPI/프록시/`certs/` 인증서를 사용한다.
-CPU용 `torch==2.8.0+cpu`는 별도 인덱스 `https://download.pytorch.org/whl/cpu`에서 받는다.
-이 주소에 접근할 수 없으면 해당 wheel과 의존성을 제공하는 사내 미러를 `RERANK_TORCH_INDEX_URL`로 지정한다.
+`torch==2.8.0`도 `pip`로 이 인덱스에서 설치하므로 `download.pytorch.org`에 접속할 필요가 없다.
+사내 PyPI에 해당 버전과 의존성이 있어야 한다. Linux x86-64의 일반 PyPI wheel은 CPU로 실행할 때도
+CUDA 패키지를 함께 설치하므로 이미지가 커질 수 있다. CPU 전용 `2.8.0+cpu` wheel과 의존성을
+제공하는 별도 미러가 있으면 `RERANK_TORCH_INDEX_URL`로 지정한다.
 완전 폐쇄망에서는 네트워크가 되는 동일 아키텍처의 빌드 환경에서 이미지를 빌드하여 `docker save`/`docker load`로
 반입하고, 위 실행 명령에서 `--build`를 빼고 `--no-build --pull never`를 사용한다.
 사외에서 빌드할 때는 `RERANK_PIP_INDEX_URL`, `RERANK_PIP_TRUSTED_HOST`,
