@@ -233,6 +233,46 @@ def test_grounded_answer_rejects_invented_citations_and_quotes(monkeypatch):
     assert answer['claims'][0]['text'] == '충원 미확정으로 보류'
 
 
+def test_answer_summary_keeps_only_verified_source_numbers_and_ranks_sources(monkeypatch):
+    task = store.create_task('검토')
+    _file(task)
+    monkeypatch.setattr(llm, 'is_configured', lambda: True)
+    response = {'answer': '충원 계획이 확정되지 않아 보류됐습니다 [S1]. 다른 자료도 있습니다 [S7].',
+                'claims': [{'text': '충원 미확정으로 보류', 'citations': [
+                    {'source': 'S1', 'quote': '충원 계획이 확정될 때까지 시행을 보류한다.'}]}]}
+    monkeypatch.setattr(llm, 'chat', lambda *a, **k: json.dumps(response, ensure_ascii=False))
+    answer = grounded_answers.answer('충원 보류 이유', semantic=False)
+    assert answer['answer'] == '충원 계획이 확정되지 않아 보류됐습니다 [S1]. 다른 자료도 있습니다 .'
+    assert answer['cited'] == ['S1'] and answer['searched'] >= 1
+    assert answer['sources'][0]['rank'] == 1 and answer['sources'][0]['relevance'] is None
+    assert answer['reranked'] is False
+
+
+def test_model_saying_not_found_tells_user_to_widen_search(monkeypatch):
+    task = store.create_task('검토')
+    _file(task)
+    monkeypatch.setattr(llm, 'is_configured', lambda: True)
+    monkeypatch.setattr(llm, 'chat', lambda *a, **k: json.dumps(
+        {'answer': '모름', 'claims': [], 'not_found': True}, ensure_ascii=False))
+    answer = grounded_answers.answer('충원 보류 이유', semantic=False)
+    assert answer['mode'] == 'evidence_only' and answer['answer'] == '' and answer['sources']
+    assert '답을 찾지 못했습니다' in answer['notice']
+
+
+def test_library_answer_view_marks_used_and_unused_sources():
+    import app  # noqa: F401
+    from pages import library
+    source = {'material_id': 'm1', 'title': '보고서', 'date': '2026-01-02', 'version': 1, 'location': '1쪽',
+              'page_href': '/library?item=m1', 'text': '원문', 'rank': 1, 'relevance': 0.91}
+    answer = {'mode': 'answered', 'query': '질문', 'answer': '답 [S1]', 'cited': ['S1'], 'searched': 5, 'reranked': True,
+              'claims': [{'text': '사실', 'citations': [{'source': 'S1', 'quote': '원문 인용 구절입니다'}]}],
+              'sources': [{**source, 'id': 'S1'}, {**source, 'id': 'S2', 'material_id': 'm2', 'rank': 2, 'relevance': 0.1}]}
+    card, style = library.answer_view(answer)
+    text = str(card)
+    assert style == {} and 'AI 답변' in text and '답변 근거' in text and '답변에 안 씀' in text
+    assert '관련도 0.91' in text and '검색 후보 5건' in text and 'RERANK' in text
+
+
 def test_source_change_during_generation_invalidates_answer(monkeypatch):
     task = store.create_task('검토')
     ref = _file(task)
