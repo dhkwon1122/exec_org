@@ -206,3 +206,59 @@ def test_excluded_columns_are_not_uploaded():
     assert profile.list_attributes(kim['id']) == [] and '취미' not in profile.attribute_names()  # 새 항목도 안 생김
     assert store.get_person(kim['id'])['hire_date'] == '1995-03-01'
     assert excel_import.exclude_columns(['a', 'b'], None) == ['a', 'b']
+
+
+def _mail_with(files, subject='임원 현황 회신', mail_date='2026-12-10'):
+    import os
+
+    from services.db import InboundMail, MailAttachment
+    with db.SessionLocal() as s:
+        m = InboundMail(uidl=subject, subject=subject, sender='a <a@x.com>', body='첨부', status='review',
+                        mail_date=mail_date, suggestion='{}')
+        s.add(m)
+        s.flush()
+        ids = []
+        for name, data in files:
+            rel = f'mail/{m.id}/{name}'
+            os.makedirs(os.path.join(db.UPLOAD_DIR, f'mail/{m.id}'), exist_ok=True)
+            with open(os.path.join(db.UPLOAD_DIR, rel), 'wb') as f:
+                f.write(data)
+            a = MailAttachment(mail_id=m.id, filename=name, file_path=rel, size=len(data))
+            s.add(a)
+            s.flush()
+            ids.append(a.id)
+        s.commit()
+        return m.id, ids
+
+
+def test_mail_excel_attachment_loads_like_an_upload_and_updates_db():
+    p = _person('김영수', 'E001')
+    raw = base64.b64decode(_xlsx([['사번', '성명', '메모'], ['E001', '김영수', '메일로 받은 메모']]).split(',', 1)[1])
+    mid, (xlsx, pdf) = _mail_with([('임원현황.xlsx', raw), ('보고.pdf', b'%PDF')])
+    files = excel_import.mail_excel_files(mid)
+    assert [f['id'] for f in files] == [xlsx] and files[0]['mail_subject'] == '임원 현황 회신'
+    assert excel_import.mail_excel_files(ids=[xlsx])[0]['filename'] == '임원현황.xlsx'
+    assert '2026-12-10 · 임원현황.xlsx' in excel_import.mail_file_label(files[0])
+    table = excel_import.parse_upload(*excel_import.attachment_upload(xlsx))
+    targets = [m['target'] for m in excel_import.suggest_mapping(table['headers'], table['rows'], use_ai=False)]
+    excel_import.run(table, targets, apply=True)
+    assert store.get_person(p['id'])['note'] == '메일로 받은 메모'
+    with pytest.raises(excel_import.ImportError_, match='xlsx'):
+        excel_import.attachment_upload(pdf)
+    with pytest.raises(excel_import.ImportError_, match='찾을 수 없'):
+        excel_import.attachment_upload(99999)
+
+
+def test_import_page_reads_picked_mail_attachment():
+    import app  # noqa: F401
+    from pages import inbox, people_import
+    raw = base64.b64decode(_xlsx([['사번', '성명'], ['E001', '김영수']]).split(',', 1)[1])
+    mid, (xlsx,) = _mail_with([('명단.xlsx', raw)])
+    out = people_import.on_mail_pick(xlsx, False, 'leader')
+    assert out[0]['headers'] == ['사번', '성명'] and out[2] == {} and out[4] is False
+    assert '받은 메일 첨부' in str(out[1])
+    assert people_import.on_mail_pick(None, False, 'exec') == (people_import.no_update,) * 7
+    bad = people_import.on_mail_pick(99999, False, 'exec')
+    assert bad[4] is True and '찾을 수 없' in bad[3]
+    assert f'/leaders/import?att={xlsx}' in str(inbox._excel_upload_links(mid))
+    assert any(o['value'] == xlsx for o in people_import._mail_options(xlsx))

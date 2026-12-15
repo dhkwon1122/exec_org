@@ -7,5 +7,5 @@ from pages import people_import
 dash.register_page(__name__, path='/leaders/import', name='리더 엑셀 업로드', title='업무 기록 · 리더 엑셀 업로드')
 
 
-def layout(**_):
-    return people_import.build('leader')
+def layout(att: str = '', **_):
+    return people_import.build('leader', att)
