@@ -1,5 +1,6 @@
 """자료 모음·통합 검색·근거 답변·등록 관계·버전 비교를 한 화면에서 탐색한다."""
 import math
+import re
 import time
 from html import escape
 
@@ -11,7 +12,17 @@ from dash.exceptions import PreventUpdate
 
 from components import search_index_status, ui
 from components.history_form import people_options
-from services import auth, embed, grounded_answers, llm, material_graph, material_recommendations, materials, retrieval, store
+from services import (
+    auth,
+    embed,
+    grounded_answers,
+    llm,
+    material_graph,
+    material_recommendations,
+    materials,
+    retrieval,
+    store,
+)
 
 dash.register_page(__name__, path='/library', name='자료 탐색', title='업무 기록 · 자료 탐색')
 KINDS = {'doc': '문서', 'inbox': '메일', 'ref': '링크·메모', 'history': '기록'}
@@ -51,7 +62,9 @@ def layout(q='', scope='all', item='', version='', **_):
             dbc.Col([
                 dbc.InputGroup([dbc.Input(id='lib-query', type='search', value=q, debounce=True,
                                          placeholder='자료 검색 또는 질문: 지난달 조직개편이 보류된 이유'),
-                                dbc.Button('근거로 답변', id='lib-ask', color='primary')], className='mb-2'),
+                                dbc.Button('AI 답변', id='lib-ask', color='primary')], className='mb-1'),
+                dbc.Checkbox(id='lib-auto', value=True, className='small mb-2',
+                             label='검색하면 찾은 자료로 AI 답변도 만들기'),
                 html.Details([html.Summary('검색 범위와 기준일', className='composer-toggle'),
                     dbc.Row([
                         dbc.Col(dcc.Dropdown(id='lib-kind', placeholder='자료 유형', clearable=True,
@@ -68,6 +81,10 @@ def layout(q='', scope='all', item='', version='', **_):
                              className='small text-muted mt-2'),
                 ], className='mb-3'),
                 html.Div(id='lib-search-note', className='small text-muted mb-2'),
+                dcc.Loading(html.Div(id='lib-answer'), delay_show=300),
+                html.Div([dbc.Button('도움 됨', id='lib-good', size='sm', color='link'),
+                          dbc.Button('관련 없음', id='lib-bad', size='sm', color='link'),
+                          html.Span(id='lib-feedback-msg', className='small text-muted')], id='lib-feedback', className='mb-3', style={'display': 'none'}),
                 dbc.Row([
                     dbc.Col(dcc.Dropdown(id='lib-bulk-target', options=groups, placeholder='선택 자료를 담을 모음'), md=5),
                     dbc.Col([dbc.Button('모음에 추가', id='lib-add', size='sm', color='secondary', outline=True),
@@ -87,10 +104,6 @@ def layout(q='', scope='all', item='', version='', **_):
                 html.Div(id='lib-timeline', style={'display': 'none'}),
                 dbc.Button('이전 버전 더 보기', id='lib-older', color='secondary', outline=True, size='sm',
                            style={'display': 'none'}, className='mb-3'),
-                dcc.Loading(html.Div(id='lib-answer'), delay_show=300),
-                html.Div([dbc.Button('도움 됨', id='lib-good', size='sm', color='link'),
-                          dbc.Button('관련 없음', id='lib-bad', size='sm', color='link'),
-                          html.Span(id='lib-feedback-msg', className='small text-muted')], id='lib-feedback', style={'display': 'none'}),
             ], lg=6),
             dbc.Col(html.Div(id='lib-detail'), lg=3, className='context-rail'),
         ], className='g-3'),
@@ -207,8 +220,9 @@ def search(query, scope, kind, start, end, asof, history, person, semantic, *_):
 @callback(Output('lib-selected', 'data'), Output('lib-scope', 'value', allow_duplicate=True),
           Output('lib-version', 'data', allow_duplicate=True),
           Input({'type': 'lib-open', 'id': ALL}, 'n_clicks'), Input('lib-network', 'clickData'),
+          Input({'type': 'lib-src-open', 'id': ALL, 'src': ALL}, 'n_clicks'),
           State('lib-scope', 'value'), prevent_initial_call=True)
-def select_material(clicks, graph, scope):
+def select_material(clicks, graph, source_clicks, scope):
     ident = ctx.triggered_id
     if ident == 'lib-network':
         if not graph or not graph.get('points'):
@@ -218,7 +232,7 @@ def select_material(clicks, graph, scope):
             raise PreventUpdate
         if selected.startswith('task:'):
             return None, 't:' + selected[5:], None
-    elif isinstance(ident, dict) and any(clicks or []):
+    elif isinstance(ident, dict) and (any(clicks or []) if ident['type'] == 'lib-open' else any(source_clicks or [])):
         selected = ident['id']
     else:
         raise PreventUpdate
@@ -406,10 +420,12 @@ def render(result, selected, uid, view, infer, older=None):
           Input('lib-scope', 'value'), Input('lib-asof', 'value'), Input('lib-history', 'value'),
           State('lib-from', 'value'), State('lib-to', 'value'), State('lib-kind', 'value'),
           State('lib-person', 'value'), State('lib-semantic', 'value'), State('lib-selected-only', 'value'),
-          State('lib-selected', 'data'), prevent_initial_call=True,
+          State('lib-selected', 'data'), State('lib-auto', 'value'), prevent_initial_call=True,
           running=[(Output('lib-ask', 'disabled'), True, False)])
-def ask(_click, query, scope, asof, history, start, end, kind, person, semantic, selected_only, selected):
-    if ctx.triggered_id != 'lib-ask':
+def ask(_click, query, scope, asof, history, start, end, kind, person, semantic, selected_only, selected, auto):
+    # 검색어를 입력(Enter)하면 찾은 자료로 바로 답한다. 범위·기준일만 바꾼 경우엔 이전 답을 지운다.
+    automatic = ctx.triggered_id == 'lib-query' and auto and (query or '').strip() and llm.is_configured()
+    if ctx.triggered_id != 'lib-ask' and not automatic:
         return None
     try:
         if selected_only and not selected:
@@ -421,27 +437,65 @@ def ask(_click, query, scope, asof, history, start, end, kind, person, semantic,
         return {'claims': [], 'sources': [], 'notice': str(error), 'query': query or '', 'scope': scope or 'all'}
 
 
+def _cite_text(text):
+    """'…했다 [S1]' 의 근거 번호를 눈에 띄는 배지로 바꾼다."""
+    parts = []
+    for i, piece in enumerate(re.split(r'\[(S\d+)\]', text or '')):
+        if i % 2:
+            parts.append(html.Span(piece, className='badge text-bg-light border ms-1 text-decoration-none'))
+        elif piece:
+            parts.append(piece)
+    return parts
+
+
+def _source_card(e, cited):
+    used = e['id'] in cited
+    meta = [f"검색 {e['rank']}위" if e.get('rank') else None,
+            f"관련도 {e['relevance']:.2f}" if isinstance(e.get('relevance'), (int, float)) else None,
+            f"{e['date']} · {e['version']}판"]
+    return html.Details([
+        html.Summary([dbc.Badge(e['id'], color='primary' if used else 'secondary', className='me-2'),
+                      html.Span(e['title'], className='fw-semibold' if used else ''),
+                      html.Span(' · '.join(m for m in meta if m), className='small text-muted ms-2'),
+                      dbc.Badge('답변 근거' if used else '답변에 안 씀', color='success' if used else 'light',
+                                text_color=None if used else 'secondary', className='ms-2')]),
+        dbc.Button('이 자료 열기', id={'type': 'lib-src-open', 'id': e['material_id'], 'src': e['id']},
+                   color='link', size='sm', className='p-0 me-3'),
+        dcc.Link(e['location'], href=e['page_href'], className='small'),
+        html.Div('인용·전달된 메일을 포함할 수 있습니다. 본문의 실제 시점을 확인하세요.', className='small text-muted')
+        if e.get('quoted') else None,
+        html.Pre(e['text'], className='library-source small')], className='mt-2')
+
+
 @callback(Output('lib-answer', 'children'), Output('lib-feedback', 'style'), Input('lib-answer-data', 'data'))
 def answer_view(answer):
     if not answer:
         return None, {'display': 'none'}
     sources = answer.get('sources', [])
-    claims = [html.Li([html.Div(claim['text']), *[html.Div([
-        html.Span(f"[{cite['source']}] ", className='fw-semibold'), cite['quote']], className='small text-muted')
-        for cite in claim['citations']]], className='mb-2') for claim in answer.get('claims', [])]
-    evidence = [html.Details([html.Summary(f"[{e['id']}] {e['title']} · {e['date']} · {e['version']}판"),
-                dcc.Link(e['location'], href=e['page_href'], className='small'),
-                html.Div('인용·전달된 메일을 포함할 수 있습니다. 본문의 실제 시점을 확인하세요.', className='small text-muted')
-                if e.get('quoted') else None,
-                html.Pre(e['text'], className='library-source small')], className='mt-2') for e in sources]
+    cited = set(answer.get('cited') or [c['source'] for claim in answer.get('claims', []) for c in claim['citations']])
+    claims = [html.Li([html.Div([claim['text'], *[html.Span(c['source'],
+                       className='badge text-bg-light border ms-1 text-decoration-none') for c in claim['citations']]]),
+                       *[html.Div(['“', cite['quote'], '”', html.Span(f" — {cite['source']}", className='fw-semibold')],
+                                  className='small text-muted') for cite in claim['citations']]],
+                      className='mb-2') for claim in answer.get('claims', [])]
+    used, unused = [e for e in sources if e['id'] in cited], [e for e in sources if e['id'] not in cited]
+    found = (f"검색 후보 {answer['searched']}건 중 상위 자료 {len({e['material_id'] for e in sources})}건을 AI가 읽고"
+             f" {len({e['material_id'] for e in used})}건을 근거로 답했습니다."
+             + (' 관련도는 재순위(RERANK) 점수입니다.' if answer.get('reranked') else '')) if 'searched' in answer else ''
+    title = '원본 표 계산 결과' if answer.get('mode') == 'calculated' else 'AI 답변' if answer.get('mode') == 'answered' else '찾은 근거'
     return dbc.Card(dbc.CardBody([
-        html.H6('근거 기반 답변' if answer.get('mode') != 'calculated' else '원본 표 계산 결과'),
+        html.H6(title, className='mb-1'),
         html.Div(answer.get('query', ''), className='small text-muted mb-2'),
-        dbc.Alert(answer['notice'], color='light', className='small') if answer.get('notice') else None,
-        html.Ul(claims, className='ps-3') if claims else None,
-        html.Div(answer.get('limitations', ''), className='small text-muted'),
-        *evidence,
-    ]), className='mt-3'), {} if sources else {'display': 'none'}
+        dbc.Alert(answer['notice'], color='warning' if answer.get('mode') == 'evidence_only' else 'light',
+                  className='small') if answer.get('notice') else None,
+        html.P(_cite_text(answer['answer']), className='mb-2 fs-6') if answer.get('answer') else None,
+        html.Details([html.Summary(f"확인한 사실 {len(claims)}개 · 원문 인용", className='composer-toggle'),
+                      html.Ul(claims, className='ps-3 mt-2')], open=not answer.get('answer')) if claims else None,
+        html.Div(answer.get('limitations', ''), className='small text-muted mt-2') if answer.get('limitations') else None,
+        html.Hr(className='my-2') if sources else None,
+        html.Div(found, className='small text-muted') if found else None,
+        *[_source_card(e, cited) for e in used + unused],
+    ]), className='mb-3 border-primary'), {} if sources else {'display': 'none'}
 
 
 @callback(Output('lib-feedback-msg', 'children'), Input('lib-good', 'n_clicks'), Input('lib-bad', 'n_clicks'),
