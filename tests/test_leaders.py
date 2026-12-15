@@ -883,3 +883,40 @@ def test_export_style_10pt_shrink_to_fit_and_narrow(tmp_path, monkeypatch):
     back = load_workbook(io.BytesIO(buf.getvalue()))
     assert back._fonts[0].sz == 10 and back.active['A2'].font.name == '맑은 고딕'
     assert back.active['F9'].font.sz == 10  # 빈 칸(표준 스타일)도 10pt
+
+
+def test_roster_upload_from_mail_attachment(tmp_path, monkeypatch):
+    import os
+
+    import app  # noqa: F401
+    from openpyxl import Workbook
+
+    from pages import inbox
+    from pages import leaders as page
+    from services import leader_terms, store
+    from services.db import InboundMail, MailAttachment
+    monkeypatch.setattr(db, 'DATA_DIR', str(tmp_path))
+    a = store.create_person('가리더', role='leader', source_id='00000001')
+    leader_terms.ensure()
+    leader_terms.add_term(a['id'], leader_terms.POST, '파트장', '2025-01-01', org_levels={3: '비전파트'}, layer=3)
+    wb = Workbook()
+    wb.active.append(['사원번호', '성명', 'CL'])
+    wb.active.append(['00000001', '가리더', 'CL4'])
+    buf = io.BytesIO()
+    wb.save(buf)
+    os.makedirs(os.path.join(db.UPLOAD_DIR, 'mail/1'), exist_ok=True)
+    with open(os.path.join(db.UPLOAD_DIR, 'mail/1/명단.xlsx'), 'wb') as f:
+        f.write(buf.getvalue())
+    with db.SessionLocal() as s:
+        s.add(InboundMail(uidl='u', subject='리더 명단', sender='a', body='', status='review', mail_date='2026-03-01',
+                          suggestion='{}'))
+        s.flush()
+        s.add(MailAttachment(mail_id=1, filename='명단.xlsx', file_path='mail/1/명단.xlsx'))
+        s.commit()
+    monkeypatch.setattr(page, 'ctx', type('C', (), {'triggered_id': 'ld-up-mail-go'})())
+    out = page.upload_version(None, None, None, '2026-03-01', 1, None, None, 0, None, None, 1)
+    assert out[0]['matched'] == 1 and out[2] == {} and '명단.xlsx' in str(out[1])
+    miss = page.upload_version(None, None, None, '2026-03-01', 1, None, None, 0, None, None, None)
+    assert miss[0] is None and '고르세요' in str(miss[1])
+    assert '/leaders?att=1' in str(inbox._excel_upload_links(1))
+    assert "메일 첨부 '명단.xlsx'" in str(page.layout(att='1'))

@@ -878,7 +878,8 @@ def _excel_upload_links(mail_id: int):
                  className='fw-semibold small mt-3 mb-1'),
         *[html.Div([html.Span(f['filename'], className='me-2 text-break'),
                     dcc.Link('임원 정보로 올리기', href=f"/people/import?att={f['id']}", className='me-2'),
-                    dcc.Link('리더 정보로 올리기', href=f"/leaders/import?att={f['id']}")], className='small mb-1')
+                    dcc.Link('리더 정보로 올리기', href=f"/leaders/import?att={f['id']}", className='me-2'),
+                    dcc.Link('리더 명단(기준일)으로 올리기', href=f"/leaders?att={f['id']}")], className='small mb-1')
           for f in files],
         html.Div('업로드 화면에서 열을 맞추고 미리보기로 바뀌는 값을 확인한 뒤 반영합니다.', className='small text-muted'),
     ])

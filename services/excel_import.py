@@ -573,6 +573,14 @@ def mail_file_label(f: dict) -> str:
     return f"{f['mail_date']} · {f['filename']} — {f['mail_subject']}"
 
 
+def mail_file_options(att: int | None = None) -> list[dict]:
+    """드롭다운 옵션 — 최근 받은 메일의 엑셀 첨부(att 가 목록 밖이면 맨 앞에 더함)."""
+    files = mail_excel_files()
+    if att and att not in {f['id'] for f in files}:
+        files = mail_excel_files(ids=[att]) + files
+    return [{'label': mail_file_label(f), 'value': f['id']} for f in files]
+
+
 def attachment_upload(att_id: int) -> tuple[str, str]:
     """메일 첨부를 dcc.Upload 내용(data URL)처럼 → (contents, filename). parse_upload 에 그대로 넣는다."""
     import os

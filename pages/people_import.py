@@ -23,13 +23,6 @@ def layout(att: str = '', **_):
     return build('exec', att)
 
 
-def _mail_options(att: int | None) -> list[dict]:
-    files = excel_import.mail_excel_files()
-    if att and att not in {f['id'] for f in files}:
-        files = excel_import.mail_excel_files(ids=[att]) + files
-    return [{'label': excel_import.mail_file_label(f), 'value': f['id']} for f in files]
-
-
 def build(role: str, att: str = ''):
     att = int(att) if str(att or '').isdigit() else None
     who, back = _ROLE[role]
@@ -65,7 +58,7 @@ def build(role: str, att: str = ''):
                    style={'borderStyle': 'dashed', 'cursor': 'pointer'}, multiple=False),
         html.Div([html.Div([html.I(className='bi bi-envelope-paper me-1'), '또는 받은 메일의 엑셀 첨부에서 고르기'],
                            className='small fw-semibold mb-1'),
-                  dcc.Dropdown(id='imp-att-pick', options=_mail_options(att), value=att,
+                  dcc.Dropdown(id='imp-att-pick', options=excel_import.mail_file_options(att), value=att,
                                placeholder='최근 받은 메일의 xlsx·xls·csv 첨부 (파일 이름·메일 제목으로 찾기)')],
                  className='mb-2'),
         dbc.Checkbox(id='imp-ai', value=llm.is_configured(), disabled=not llm.is_configured(),

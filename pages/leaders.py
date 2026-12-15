@@ -37,12 +37,19 @@ def _terms_table(tid: str, cols: list[dict]):
         style_table={'cursor': 'pointer'})
 
 
-def layout(**_):
+def layout(att: str = '', **_):
+    att = int(att) if str(att or '').isdigit() else None
+    from services import excel_import
+    att_name = next((f['filename'] for f in excel_import.mail_excel_files(ids=[att])), '') if att else ''
     return html.Div(className='page-wide', children=[
         ui.people_tabs('/leaders'), ui.page_head('리더급 현황', '보직장·임원/Master·DE·Research Master — 칸을 눌러 고치면 저장되고(과제구분 등), 불러오기를 다시 해도 유지됩니다'),
         dcc.Store(id='ld-refresh', data=0),
         dcc.Store(id='ld-info-refresh', data=0),  # 기준일 안내만 다시 (표는 그대로 — 고치는 중인 칸이 지워지지 않게)
         dcc.Store(id='ld-mode', data='view'),  # 'view' 조회 / 'edit' 수정 — 기준일을 바꾸면 조회로
+        dbc.Alert([html.I(className='bi bi-envelope-paper me-1'), f"메일 첨부 '{att_name}'을(를) 명단에 올리려면 ",
+                   html.B('기준일'), '을 고르고 ', html.B('수정'), '을 누른 뒤, 아래 엑셀 덮어쓰기 칸의 ', html.B('불러오기'),
+                   '를 누르세요. 바뀌는 값을 확인하고 덮어씁니다.'],
+                  color='info', className='small py-2', dismissable=True) if att_name else None,
         dbc.Modal([
             dbc.ModalHeader(dbc.ModalTitle('기준일 명단 수정')),
             dbc.ModalBody(id='ld-start-body'),
@@ -256,6 +263,12 @@ def layout(**_):
                                               '(첫 줄은 칸 이름: 성명·사원번호와 리더급 현황 칸, 다른 칸은 더한 칸으로)']),
                            className='border border-2 rounded p-2 small text-muted text-center',
                            style={'borderStyle': 'dashed', 'cursor': 'pointer'}),
+                html.Div([dcc.Dropdown(id='ld-up-mail', options=excel_import.mail_file_options(att), value=att,
+                                       placeholder='또는 받은 메일의 엑셀 첨부에서 고르기 (파일 이름·메일 제목으로 찾기)',
+                                       className='flex-grow-1'),
+                          dbc.Button([html.I(className='bi bi-envelope-paper me-1'), '불러오기'], id='ld-up-mail-go',
+                                     size='sm', color='secondary', outline=True)],
+                         className='d-flex align-items-center gap-2 mt-2'),
                 dcc.Store(id='ld-up-data'),
                 html.Div(id='ld-up-preview', className='small mt-2'),
                 change_review.editor('ld-up-cells'),
@@ -1055,11 +1068,11 @@ def move_rows(_u, _d, _r, ids, day, q, former, n):
           Output('ld-ver-upload', 'contents'),
           *change_review.outputs('ld-up-cells'),
           Input('ld-ver-upload', 'contents'), Input('ld-up-apply', 'n_clicks'), Input('ld-up-cancel', 'n_clicks'),
-          Input('ld-date', 'value'),
+          Input('ld-date', 'value'), Input('ld-up-mail-go', 'n_clicks'),
           State('ld-ver-upload', 'filename'), State('ld-up-data', 'data'), State('ld-refresh', 'data'),
-          State('ld-up-cells', 'data'), State('ld-up-cells', 'selected_row_ids'),
+          State('ld-up-cells', 'data'), State('ld-up-cells', 'selected_row_ids'), State('ld-up-mail', 'value'),
           prevent_initial_call=True)
-def upload_version(contents, _a, _c, day, filename, data, r, cells, picked):
+def upload_version(contents, _a, _c, day, _m, filename, data, r, cells, picked, att=None):
     """기준일 명단을 엑셀로 덮어쓰기 — 올리면 바뀌는 값을 하나하나 보여 주고(체크를 풀면 반영에서 뺌),
     '덮어쓰기'를 눌러야 바꾼다."""
     nu, hide = no_update, {'display': 'none'}
@@ -1067,10 +1080,18 @@ def upload_version(contents, _a, _c, day, filename, data, r, cells, picked):
     trig = ctx.triggered_id
     if trig in ('ld-up-cancel', 'ld-date'):
         return (None, '', hide, nu, nu, nu, nu, None, *clear)
-    if trig == 'ld-ver-upload':
+    if trig in ('ld-ver-upload', 'ld-up-mail-go'):
+        from services import excel_import
+        if trig == 'ld-up-mail-go':  # 받은 메일의 엑셀 첨부를 올린 파일처럼
+            if not att:
+                return (None, html.Div('불러올 메일 첨부를 고르세요.', className='text-danger'), hide,
+                        nu, nu, nu, nu, nu, *clear)
+            try:
+                contents, filename = excel_import.attachment_upload(int(att))
+            except excel_import.ImportError_ as e:
+                return (None, html.Div(str(e), className='text-danger'), hide, nu, nu, nu, nu, nu, *clear)
         if not contents:
             return (nu,) * 13
-        from services import excel_import
         try:
             up = leader_versions.read_upload(excel_import.parse_upload(contents, filename or ''))
         except (excel_import.ImportError_, ValueError) as e:

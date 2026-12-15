@@ -261,4 +261,4 @@ def test_import_page_reads_picked_mail_attachment():
     bad = people_import.on_mail_pick(99999, False, 'exec')
     assert bad[4] is True and '찾을 수 없' in bad[3]
     assert f'/leaders/import?att={xlsx}' in str(inbox._excel_upload_links(mid))
-    assert any(o['value'] == xlsx for o in people_import._mail_options(xlsx))
+    assert any(o['value'] == xlsx for o in excel_import.mail_file_options(xlsx))
