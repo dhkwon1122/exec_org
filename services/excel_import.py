@@ -540,3 +540,62 @@ def _replace_highlights(s, person_id: int, text: str):
         s.delete(h)
     for n, c in enumerate(_sorted_lines(text)):
         s.add(PersonHighlight(person_id=person_id, date=c['date'], text=c['text'][:500], sort=n, source='excel'))
+
+
+# ── 받은 메일 첨부에서 불러오기 ──────────────────────────────────────────
+EXCEL_EXT = ('.xlsx', '.xlsm', '.xls', '.csv')
+
+
+def mail_excel_files(mail_id: int | None = None, limit: int = 40, ids: list[int] | None = None) -> list[dict]:
+    """받은 메일의 엑셀·CSV 첨부 — mail_id 를 주면 그 메일 것만, ids 를 주면 그 첨부만, 아니면 최근 메일 순.
+    → [{'id', 'filename', 'mail_id', 'mail_subject', 'mail_date'}]"""
+    from services.db import InboundMail, MailAttachment
+    with db.SessionLocal() as s:
+        stmt = (select(MailAttachment.id, MailAttachment.filename, MailAttachment.mail_id, InboundMail.subject,
+                       InboundMail.mail_date)
+                .join(InboundMail, InboundMail.id == MailAttachment.mail_id))
+        if mail_id is not None:
+            stmt = stmt.where(MailAttachment.mail_id == mail_id)
+        if ids is not None:
+            stmt = stmt.where(MailAttachment.id.in_(ids or [0]))
+        rows = s.execute(stmt.order_by(InboundMail.mail_date.desc(), MailAttachment.id.desc())).all()
+    out = []
+    for i, name, mid, subject, mail_date in rows:
+        if (name or '').lower().endswith(EXCEL_EXT):
+            out.append({'id': i, 'filename': name, 'mail_id': mid, 'mail_subject': subject or '(제목 없음)',
+                        'mail_date': (mail_date or '')[:10]})
+            if len(out) >= limit:
+                break
+    return out
+
+
+def mail_file_label(f: dict) -> str:
+    return f"{f['mail_date']} · {f['filename']} — {f['mail_subject']}"
+
+
+def mail_file_options(att: int | None = None) -> list[dict]:
+    """드롭다운 옵션 — 최근 받은 메일의 엑셀 첨부(att 가 목록 밖이면 맨 앞에 더함)."""
+    files = mail_excel_files()
+    if att and att not in {f['id'] for f in files}:
+        files = mail_excel_files(ids=[att]) + files
+    return [{'label': mail_file_label(f), 'value': f['id']} for f in files]
+
+
+def attachment_upload(att_id: int) -> tuple[str, str]:
+    """메일 첨부를 dcc.Upload 내용(data URL)처럼 → (contents, filename). parse_upload 에 그대로 넣는다."""
+    import os
+
+    from services.db import MailAttachment
+    with db.SessionLocal() as s:
+        a = s.get(MailAttachment, att_id)
+        name, rel = (a.filename, a.file_path) if a else ('', '')
+    if not name:
+        raise ImportError_('메일 첨부를 찾을 수 없습니다.')
+    if not name.lower().endswith(EXCEL_EXT):
+        raise ImportError_(f'{name}: xlsx·xls·csv 첨부만 불러올 수 있습니다.')
+    path = os.path.join(db.UPLOAD_DIR, rel or '')
+    if not rel or not os.path.isfile(path):
+        raise ImportError_(f'{name}: 첨부 파일이 서버에 없습니다 (정리됐거나 아직 받지 않음).')
+    with open(path, 'rb') as f:
+        data = f.read()
+    return 'data:application/octet-stream;base64,' + base64.b64encode(data).decode(), name

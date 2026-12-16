@@ -19,11 +19,12 @@ _SOURCE = {'rule': ('규칙', 'secondary'), 'ai': ('AI', 'info'), 'new': ('새 �
 _ROLE = {'exec': ('임원', '/people'), 'leader': ('리더', '/leaders')}
 
 
-def layout(**_):
-    return build('exec')
+def layout(att: str = '', **_):
+    return build('exec', att)
 
 
-def build(role: str):
+def build(role: str, att: str = ''):
+    att = int(att) if str(att or '').isdigit() else None
     who, back = _ROLE[role]
     leader_tips = [
         html.Li(['리더급 현황 칸 이름(', html.Code('Platform'), ', ', html.Code('그룹'), ', ', html.Code('과제구분'), ', ',
@@ -55,6 +56,11 @@ def build(role: str):
                                                        '여기로 파일을 끌어 놓거나 눌러서 선택 (xlsx, xls, csv)']),
                    className='border border-2 rounded text-center p-4 mb-2 text-muted',
                    style={'borderStyle': 'dashed', 'cursor': 'pointer'}, multiple=False),
+        html.Div([html.Div([html.I(className='bi bi-envelope-paper me-1'), '또는 받은 메일의 엑셀 첨부에서 고르기'],
+                           className='small fw-semibold mb-1'),
+                  dcc.Dropdown(id='imp-att-pick', options=excel_import.mail_file_options(att), value=att,
+                               placeholder='최근 받은 메일의 xlsx·xls·csv 첨부 (파일 이름·메일 제목으로 찾기)')],
+                 className='mb-2'),
         dbc.Checkbox(id='imp-ai', value=llm.is_configured(), disabled=not llm.is_configured(),
                      label='모르는 제목은 사내 AI 로 매칭' + ('' if llm.is_configured() else ' (LLM 미설정)'),
                      className='small mb-2'),
@@ -116,9 +122,29 @@ def _mapping_table(table: dict, mapping: list[dict], role: str = 'exec'):
           State('imp-role', 'data'), prevent_initial_call=True)
 def on_upload(contents, filename, use_ai, role='exec'):
     """읽은 뒤 업로드 칸을 비운다 — 같은 파일을 고쳐 다시 끌어 놓아도 다시 읽게."""
-    role = role or 'exec'
     if not contents:
         return (no_update,) * 8
+    return _read(contents, filename, use_ai, role or 'exec')
+
+
+@callback(Output('imp-table', 'data', allow_duplicate=True), Output('imp-mapping', 'children', allow_duplicate=True),
+          Output('imp-actions', 'style', allow_duplicate=True), Output('imp-error', 'children', allow_duplicate=True),
+          Output('imp-error', 'is_open', allow_duplicate=True), Output('imp-result', 'children', allow_duplicate=True),
+          Output('imp-apply', 'disabled', allow_duplicate=True),
+          Input('imp-att-pick', 'value'), State('imp-ai', 'value'), State('imp-role', 'data'),
+          prevent_initial_call='initial_duplicate')
+def on_mail_pick(att, use_ai, role='exec'):
+    """받은 메일 첨부를 고르면(메일 화면의 '엑셀 업로드로 열기'로 들어와도) 파일을 올린 것처럼 읽는다."""
+    if not att:
+        return (no_update,) * 7
+    try:
+        contents, filename = excel_import.attachment_upload(int(att))
+    except excel_import.ImportError_ as e:
+        return None, None, {'display': 'none'}, str(e), True, None, True
+    return _read(contents, filename, use_ai, role or 'exec', source='받은 메일 첨부 ')[:7]
+
+
+def _read(contents, filename, use_ai, role, source=''):
     fail = lambda msg: (None, None, {'display': 'none'}, msg, True, None, True, None)  # noqa: E731
     try:
         table = excel_import.parse_upload(contents, filename)
@@ -129,7 +155,7 @@ def on_upload(contents, filename, use_ai, role='exec'):
         log.exception('엑셀 업로드 읽기 실패 %s', filename)
         return fail(f'{filename}: 파일을 읽다가 오류가 났습니다 ({type(e).__name__}: {str(e)[:200]})')
     where = f" · 시트 '{table['sheet']}'" if table.get('sheet') else ''
-    return (table, [html.Div([html.I(className='bi bi-file-earmark me-1'), filename,
+    return (table, [html.Div([html.I(className='bi bi-file-earmark me-1'), source, filename,
                               html.Span(where, className='text-muted fw-normal small')], className='fw-semibold mb-1'),
                     _mapping_table(table, mapping, role)], {}, '', False, None, True, None)
 

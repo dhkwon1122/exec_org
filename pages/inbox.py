@@ -7,8 +7,8 @@ import dash_bootstrap_components as dbc
 from dash import ALL, Input, Output, State, callback, clientside_callback, ctx, dash_table, dcc, html, no_update, Patch
 
 from components import absence_ui, doc_ui, row_form, sched_edit, ui
-from services import (absences, auth, db, doc_versions, doc_worker, embed, llm, mail_categories, mail_series,
-                      mail_threads, mailbox, outbox, reporting, schedule_records, schedules, store)
+from services import (absences, auth, db, doc_versions, doc_worker, embed, excel_import, llm, mail_categories,
+                      mail_series, mail_threads, mailbox, outbox, reporting, schedule_records, schedules, store)
 
 dash.register_page(__name__, path='/inbox', name='받은 메일', title='업무 기록 · 받은 메일')
 
@@ -863,8 +863,26 @@ def render_links(sel, _):
         doc_ui.doc_groups(docs, current_mail=m['id']),
         html.Div('파일 이름의 날짜·_r1·_v2·최종 같은 꼬리표를 떼고 같은 문서끼리 묶어, 메일 날짜 순으로 판을 매깁니다.',
                  className='small text-muted mt-2'),
+        _excel_upload_links(m['id']),
     ]), className='mt-2') if docs else None
     return {}, view, opts, None, attach, _thread_card(m['id'], tasks)
+
+
+def _excel_upload_links(mail_id: int):
+    """엑셀·CSV 첨부를 임원·리더 엑셀 업로드 화면으로 바로 넘겨 DB 를 고친다 (매칭·미리보기 뒤 반영)."""
+    files = excel_import.mail_excel_files(mail_id)
+    if not files:
+        return None
+    return html.Div([
+        html.Div([html.I(className='bi bi-file-earmark-spreadsheet me-1'), '엑셀 첨부로 DB 고치기'],
+                 className='fw-semibold small mt-3 mb-1'),
+        *[html.Div([html.Span(f['filename'], className='me-2 text-break'),
+                    dcc.Link('임원 정보로 올리기', href=f"/people/import?att={f['id']}", className='me-2'),
+                    dcc.Link('리더 정보로 올리기', href=f"/leaders/import?att={f['id']}", className='me-2'),
+                    dcc.Link('리더 명단(기준일)으로 올리기', href=f"/leaders?att={f['id']}")], className='small mb-1')
+          for f in files],
+        html.Div('업로드 화면에서 열을 맞추고 미리보기로 바뀌는 값을 확인한 뒤 반영합니다.', className='small text-muted'),
+    ])
 
 
 @callback(Output('ib-rp-box', 'style'), Output('ib-rp-task', 'options'), Output('ib-rp-task', 'value'),
