@@ -146,3 +146,24 @@ def test_replies_and_forwards_collected_by_subject_and_left_for_review(monkeypat
     # 회신 메일로 모음을 만들면 회신 모으기가 켜진 채로 제안
     seed = mail_series.suggest({'subject': 'RE: [월간보고] 10월', 'sender': 'a@x.com'})
     assert seed['include_replies'] and seed['sender_pattern'] == '' and seed['subject_pattern'] == '[월간보고]'
+
+
+def test_filed_mail_shows_in_review_list_until_checked_and_can_be_rejected():
+    """모음이 바로 처리 완료로 둔 새 메일도 '확인 필요' 목록에 '자동 분류 확인'으로 — 맞음/잘못 분류."""
+    s = mail_series.save({'name': '주간', 'subject_pattern': '[주간보고]', 'file_away': True})
+    _fetch(_raw('[주간보고] 1주차', 'r@x.com', '본문 1', 'Mon, 2 Nov 2026', '<1@x>'),
+           _raw('[주간보고] 양식 변경 안내', 'r@x.com', '안내', 'Mon, 2 Nov 2026', '<2@x>'),
+           _raw('다른 메일', 'a@x.com', '할 일', 'Mon, 2 Nov 2026', '<3@x>'))
+    by = {m['subject']: m for m in mailbox.list_mails()}
+    ok, wrong, other = by['[주간보고] 1주차'], by['[주간보고] 양식 변경 안내'], by['다른 메일']
+    assert ok['status'] == 'done' and ok['auto_check'] and not other['auto_check']
+    review = {m['id'] for m in mailbox.list_mails(['review'], auto_check=True)}
+    assert review == {ok['id'], wrong['id'], other['id']}
+    assert {m['id'] for m in mailbox.list_mails(['review'])} == {other['id']}  # 원래 필터는 그대로
+    assert mailbox.auto_check_count() == 2
+    assert mailbox.confirm_auto([ok['id'], other['id']]) == 1
+    assert mailbox.get_mail(ok['id'])['status'] == 'done' and not mailbox.get_mail(ok['id'])['auto_check']
+    msg = mailbox.reject_auto(wrong['id'])
+    after = mailbox.get_mail(wrong['id'])
+    assert '모음' in msg and after['status'] == 'review' and after['series_id'] is None and not after['auto_check']
+    assert mail_series.get(s['id'])['excluded'] == [wrong['id']] and mailbox.auto_check_count() == 0

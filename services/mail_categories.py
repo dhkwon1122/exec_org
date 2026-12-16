@@ -206,10 +206,12 @@ def apply_rules() -> int:
     return n
 
 
-def counts(statuses: list[str] | None = None) -> dict:
-    """분류별 메일 수 — {분류 id 또는 None(미분류): 수}. statuses 가 있으면 그 처리 상태만."""
+def counts(statuses: list[str] | None = None, auto_check: bool = False) -> dict:
+    """분류별 메일 수 — {분류 id 또는 None(미분류): 수}. statuses 가 있으면 그 처리 상태만
+    (auto_check 면 자동 분류를 아직 확인하지 않은 메일도 — mailbox.list_mails 와 같게)."""
     with db.SessionLocal() as s:
         q = select(InboundMail.category_id, func.count()).where(InboundMail.status != 'skipped')
         if statuses:
-            q = q.where(InboundMail.status.in_(statuses))
+            cond = InboundMail.status.in_(statuses)
+            q = q.where(or_(cond, InboundMail.auto_check.is_(True)) if auto_check else cond)
         return dict(s.execute(q.group_by(InboundMail.category_id)).all())

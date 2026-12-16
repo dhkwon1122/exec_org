@@ -612,6 +612,9 @@ class InboundMail(Base):
     received_at = Column(DateTime, default=_now)
     handled_at = Column(DateTime, nullable=True)
     handled_by = Column(String(100), default='')
+    # 규칙·정기 메일 모음이 사람 확인 없이 처리(자동 처리·무시·처리 완료)했고 아직 사람이 맞는지 보지 않음 —
+    # 받은 메일 '확인 필요' 목록에 함께 보인다 (잘못 분류된 메일을 놓치지 않게). 이 칸이 생기기 전 메일은 False.
+    auto_check = Column(Boolean, default=False, index=True)
 
 
 class MailAttachment(Base):

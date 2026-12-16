@@ -211,6 +211,7 @@ def assign(mail_id: int) -> dict | None:
         if found['file_away'] and m.status in ('review', 'failed', None, '') and not reply_kind(m.subject):
             m.status, m.reason = 'done', f"정기 메일 모음: {found['name']}"
             m.handled_at, m.handled_by = datetime.now().replace(microsecond=0), FILED_BY
+            m.auto_check = True  # 받은 메일 '확인 필요'에 '자동 분류됨'으로 — 잘못 모였으면 바로 뺄 수 있게
     _link(mail_id, found, FILED_BY)  # 업무를 걸어 둔 모음이면 그 업무에 바로 연결
     return found
 
@@ -227,6 +228,7 @@ def exclude(series_id: int, mail_ids: list[int]) -> int:
                                                           InboundMail.series_id == series_id)))
         for m in mails_:
             m.series_id = None
+            m.auto_check = False
             if m.handled_by == FILED_BY and m.status == 'done':
                 m.status, m.handled_at, m.handled_by = 'review', None, ''
                 m.reason = f'정기 메일 모음({x.name})에서 뺌 — 확인 필요'
