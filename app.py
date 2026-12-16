@@ -327,7 +327,7 @@ _NAV = [
 
 def _review_count() -> int:
     try:
-        return mailbox.counts().get('review', 0)
+        return mailbox.counts().get('review', 0) + mailbox.auto_check_count()  # 자동 분류 확인 대기도
     except Exception:  # noqa: BLE001  메뉴 숫자 때문에 화면이 안 뜨면 안 된다
         return 0
 

@@ -99,6 +99,9 @@ def layout(mail=None, q=None, **_):
                 html.Div([  # 여러 메일을 골라 한 번에 무시·분류
                     dbc.Checkbox(id='ib-chk-all', value=False, label='모두 선택', className='small me-2 mb-0'),
                     html.Span(id='ib-bulk-count', className='small text-muted me-auto'),
+                    dbc.Button([html.I(className='bi bi-check2 me-1'), '자동 분류 맞음'], id='ib-bulk-ok', size='sm',
+                               color='info', outline=True, className='me-1', disabled=True,
+                               title="고른 메일 중 '자동 분류 확인' 표시가 있는 메일을 맞다고 확인 — 목록에서 빠집니다"),
                     dbc.Button([html.I(className='bi bi-slash-circle me-1'), '무시'], id='ib-bulk-ignore', size='sm',
                                color='secondary', outline=True, className='me-1', disabled=True),
                     dbc.Select(id='ib-bulk-cat', size='sm', options=[], placeholder='분류', style={'width': '130px'},
@@ -116,6 +119,15 @@ def layout(mail=None, q=None, **_):
             ], className='inbox-list-pane'), lg=4),
             dbc.Col(_reader_layout([
                 html.Div(id='ib-head'),
+                dbc.Alert(id='ib-auto-box', color='info', className='small py-2 mt-2', style={'display': 'none'},
+                          children=[  # 규칙·정기 메일 모음이 자동으로 처리한 메일 — 맞는지 한 번 확인
+                    html.Div(id='ib-auto-text', className='mb-2'),
+                    dbc.Button([html.I(className='bi bi-check2 me-1'), '맞음'], id='ib-auto-ok', size='sm',
+                               color='info', className='me-2', title='분류 결과는 그대로 두고 확인 필요 목록에서 뺍니다'),
+                    dbc.Button([html.I(className='bi bi-arrow-counterclockwise me-1'), '잘못 분류 — 확인 필요로'],
+                               id='ib-auto-bad', size='sm', color='danger', outline=True, className='me-2'),
+                    dcc.Link(id='ib-auto-fix', href='/settings?tab=mail', className='small'),
+                ]),
                 html.Div(id='ib-thread'),
                 html.Div(id='ib-ai-box', style={'display': 'none'}, children=[
                     dbc.Card(dbc.CardBody([
@@ -385,7 +397,7 @@ def _reader_layout(children):
                   html.P('왼쪽 목록에서 메일을 선택하면 내용과 처리할 항목을 확인할 수 있습니다.')],
                  id='ib-empty-state', className='reader-empty'),
         html.Div([
-            html.Div(nodes['ib-head'], className='mail-reader-heading'), actions,
+            html.Div(nodes['ib-head'], className='mail-reader-heading'), nodes['ib-auto-box'], actions,
             dbc.Tabs([dbc.Tab(label='메일 내용', tab_id='content', id='ib-tab-content'),
                       dbc.Tab(label='추천·등록', tab_id='results', id='ib-tab-results'),
                       dbc.Tab(label='연결·관리', tab_id='links', id='ib-tab-links')], id='ib-detail-tabs', active_tab='content',
@@ -473,9 +485,13 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
     c = mailbox.counts()
     opts = [{'label': f'{label} {c.get(k, 0)}' if k != 'all' else label, 'value': k} for k, label in FILTERS]
     statuses = None if flt == 'all' or terms else [flt]  # 검색은 처리 완료·무시한 메일까지
+    with_auto = flt == 'review' and not terms  # 확인 필요에는 자동 분류를 아직 확인하지 않은 메일도
+    n_auto = mailbox.auto_check_count()
+    if n_auto:
+        opts = [{**o, 'label': f"{o['label']} · 자동 {n_auto}"} if o['value'] == 'review' else o for o in opts]
     cats = mail_categories.list_categories()
     names = {x['id']: x['name'] for x in cats}
-    cc = mail_categories.counts(statuses)
+    cc = mail_categories.counts(statuses, auto_check=with_auto)
     cat_opts = [{'label': f"전체 {sum(cc.values())}", 'value': 'all'}] + \
         [{'label': f"{x['name']} {cc.get(x['id'], 0)}", 'value': str(x['id'])} for x in cats] + \
         ([{'label': f"미분류 {cc[None]}", 'value': 'none'}] if cc.get(None) else [])
@@ -484,7 +500,7 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
     waiting = mail_categories.pending_count()
     run = (f'미분류 {waiting}통 지금 분류', {}) if waiting else ('', {'display': 'none'})
     limit = limit or PAGE
-    mails = mailbox.list_mails(statuses, limit=limit + 1, query=q or '',
+    mails = mailbox.list_mails(statuses, limit=limit + 1, query=q or '', auto_check=with_auto,
                                category=None if cat == 'all' else (cat if cat == 'none' else int(cat)))
     more = ([html.I(className='bi bi-chevron-down me-1'), f'더 보기 ({PAGE}통 더)'], {}) if len(mails) > limit else ('', {'display': 'none'})
     mails = mails[:limit]
@@ -524,6 +540,8 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
                 dbc.Badge(mailbox.STATUS.get(m['status'], m['status']), color=STATUS_COLOR.get(m['status'], 'light'),
                           className='me-1'),
                 dbc.Badge(kind[0], color=kind[1], className='me-1') if kind else None,
+                dbc.Badge([html.I(className='bi bi-robot me-1'), '자동 분류 확인'], color='info', className='me-1',
+                          title='규칙·정기 메일 모음이 자동으로 처리했습니다 — 맞는지 확인하세요') if _auto(m) else None,
                 html.Span([html.I(className='bi bi-chat-left-text me-1'), n], className='small text-muted me-1',
                           title=f'같은 스레드의 메일 {n}통') if n > 1 else None,
                 html.Span(m['received_at'] or m['mail_date'], className='small text-muted ms-auto',
@@ -531,6 +549,8 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
             ], className='d-flex align-items-center mb-1'),
             html.Div(m['subject'], className='fw-semibold text-truncate'),
             html.Div(mailbox.sender_name(m['sender']), className='small text-muted text-truncate'),
+            html.Div(m['reason'], className='small text-info text-truncate', title=m['reason'])
+            if _auto(m) and m['reason'] else None,
             html.Div(mailbox.snippet(m['body'], terms), className='small text-muted text-truncate')
             if terms else None,
         ], id={'type': 'ib-mail', 'id': m['id']}, n_clicks=0, action=True, active=m['id'] == sel,
@@ -582,14 +602,14 @@ def render_list(flt, _, cat='all', threaded=True, limit=PAGE, q='', sel=None, ch
 
 @callback(Output('ib-checked', 'data'), Output('ib-bulk-count', 'children'), Output('ib-bulk-ignore', 'disabled'),
           Output('ib-bulk-cat', 'disabled'), Output('ib-bulk-cat-go', 'disabled'), Output('ib-bulk-cat', 'options'),
-          Output('ib-bulk-reread', 'disabled'),
+          Output('ib-bulk-reread', 'disabled'), Output('ib-bulk-ok', 'disabled'),
           Input({'type': 'ib-chk', 'id': ALL}, 'value'), State({'type': 'ib-chk', 'id': ALL}, 'id'))
 def checked_mails(values, ids):
     picked = [i['id'] for i, v in zip(ids or [], values or []) if v]
     opts = [{'label': '미분류', 'value': ''}] + [{'label': c['name'], 'value': str(c['id'])}
                                                 for c in mail_categories.list_categories()]
     none = not picked
-    return picked, f'{len(picked)}통 선택' if picked else '', none, none, none, opts, none
+    return picked, f'{len(picked)}통 선택' if picked else '', none, none, none, opts, none, none
 
 
 @callback(Output({'type': 'ib-chk', 'id': ALL}, 'value'), Input('ib-chk-all', 'value'),
@@ -601,15 +621,20 @@ def check_all(on, ids):
 @callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
           Output('ib-msg', 'is_open', allow_duplicate=True), Output('ib-msg', 'color', allow_duplicate=True),
           Output('ib-checked', 'data', allow_duplicate=True), Output('ib-chk-all', 'value'),
-          Input('ib-bulk-ignore', 'n_clicks'), Input('ib-bulk-cat-go', 'n_clicks'),
+          Input('ib-bulk-ignore', 'n_clicks'), Input('ib-bulk-cat-go', 'n_clicks'), Input('ib-bulk-ok', 'n_clicks'),
           State('ib-checked', 'data'), State('ib-bulk-cat', 'value'), State('ib-refresh', 'data'),
           prevent_initial_call=True)
-def bulk_action(_i, _c, picked, cat, n):
-    """고른 메일을 한 번에 — 무시, 또는 분류 바꾸기 (아직 확인 전인 메일은 그 분류의 처리를 다시)."""
+def bulk_action(_i, _c, _ok, picked, cat, n):
+    """고른 메일을 한 번에 — 자동 분류 맞음, 무시, 또는 분류 바꾸기 (아직 확인 전인 메일은 그 분류의 처리를 다시)."""
     nu = no_update
     if not picked or not (ctx.triggered and ctx.triggered[0]['value']):
         return nu, nu, nu, nu, nu, nu
     by = auth.current_name() or ''
+    if ctx.triggered_id == 'ib-bulk-ok':
+        k = mailbox.confirm_auto(picked)
+        if not k:
+            return nu, "고른 메일 중 '자동 분류 확인' 표시가 있는 메일이 없습니다.", True, 'warning', nu, nu
+        return (n or 0) + 1, f'자동 분류가 맞다고 확인했습니다 — {k}통이 확인 필요 목록에서 빠졌습니다.', True, 'success', [], False
     if ctx.triggered_id == 'ib-bulk-ignore':
         for mid in picked:
             mailbox.ignore(mid, by)
@@ -700,6 +725,41 @@ def render_detail(sel, _, _new=None):
             show if show_sched else hide, sched_rows, note, show,
             show if open_ else hide, show if open_ else hide, hide if open_ else show,
             m['body'], show, _parent_hint(sug), owner, hide if moved else show, show if moved else hide)
+
+
+def _auto(m: dict) -> bool:
+    """규칙·정기 메일 모음이 자동으로 처리했고 아직 확인하지 않은 메일."""
+    return bool(m.get('auto_check')) and m['status'] not in ('review', 'failed', 'skipped')
+
+
+@callback(Output('ib-auto-box', 'style'), Output('ib-auto-text', 'children'), Output('ib-auto-fix', 'children'),
+          Output('ib-auto-fix', 'href'), Input('ib-sel', 'data'), Input('ib-refresh', 'data'))
+def auto_box(sel, _):
+    m = mailbox.get_mail(sel) if sel else None
+    if not m or not _auto(m):
+        return {'display': 'none'}, None, None, '/settings?tab=mail'
+    series = mail_series.get(m['series_id']) if m['series_id'] and m['handled_by'] == mail_series.FILED_BY else None
+    what = f"정기 메일 모음 '{series['name']}'에 넣고 처리 완료로" if series else \
+        f"규칙으로 '{mailbox.STATUS.get(m['status'], m['status'])}'(으)로"
+    text = [html.I(className='bi bi-robot me-1'), html.B('자동 분류됨 — 맞는지 확인하세요. '),
+            f'이 메일은 {what} 두었습니다.', html.Div(m['reason'], className='text-muted') if m['reason'] else None]
+    if series:
+        return {}, text, '모음 조건 보기·고치기', f"/mail-series?series={series['id']}"
+    return {}, text, '분류 규칙 고치기', '/settings?tab=mail'
+
+
+@callback(Output('ib-refresh', 'data', allow_duplicate=True), Output('ib-msg', 'children', allow_duplicate=True),
+          Output('ib-msg', 'is_open', allow_duplicate=True), Output('ib-msg', 'color', allow_duplicate=True),
+          Input('ib-auto-ok', 'n_clicks'), Input('ib-auto-bad', 'n_clicks'), State('ib-sel', 'data'),
+          State('ib-refresh', 'data'), prevent_initial_call=True)
+def auto_answer(_ok, _bad, sel, n):
+    """자동 분류 확인 — 맞음(목록에서 빼기) / 잘못 분류(확인 필요로, 모음이면 모음에서도 빼기)."""
+    if not sel or not (ctx.triggered and ctx.triggered[0]['value']):
+        return no_update, no_update, no_update, no_update
+    if ctx.triggered_id == 'ib-auto-ok':
+        mailbox.confirm_auto([sel])
+        return (n or 0) + 1, '자동 분류가 맞다고 확인했습니다.', True, 'success'
+    return (n or 0) + 1, mailbox.reject_auto(sel), True, 'warning'
 
 
 def _series_line(m: dict):

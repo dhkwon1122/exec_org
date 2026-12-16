@@ -135,15 +135,16 @@ def _mail_dict(m: InboundMail) -> dict:
             'handled_at': m.handled_at.strftime('%Y-%m-%d %H:%M') if m.handled_at else '',
             'handled_by': m.handled_by or '', 'category_id': m.category_id,
             'category_source': m.category_source or '', 'thread_key': m.thread_key or '',
-            'series_id': m.series_id,
+            'series_id': m.series_id, 'auto_check': bool(m.auto_check),
             'mail_at': m.mail_at.strftime('%Y-%m-%d %H:%M') if m.mail_at else ''}
 
 
 def list_mails(status: list[str] | None = None, limit: int = 200, category: int | str | None = None,
-               query: str = '', date_from: str = '', date_to: str = '', ids: list[int] | None = None) -> list[dict]:
+               query: str = '', date_from: str = '', date_to: str = '', ids: list[int] | None = None,
+               auto_check: bool = False) -> list[dict]:
     """category: 분류 id, 'none' 이면 미분류만, None 이면 모두 (services/mail_categories.py).
     query: 제목·보낸 사람·본문 글자 검색 (공백으로 나눈 낱말이 모두 들어 있는 메일, "따옴표"는 한 덩어리).
-    ids: 이 메일들만."""
+    ids: 이 메일들만. auto_check: status 에 더해 자동 분류를 아직 확인하지 않은 메일도."""
     with db.SessionLocal() as s:
         stmt = select(InboundMail).where(InboundMail.status != 'skipped')
         if ids is not None:  # 이 메일들만 (의미 검색 결과)
@@ -157,7 +158,8 @@ def list_mails(status: list[str] | None = None, limit: int = 200, category: int 
         if date_to:
             stmt = stmt.where(InboundMail.mail_date <= date_to)
         if status:
-            stmt = stmt.where(InboundMail.status.in_(status))
+            cond = InboundMail.status.in_(status)
+            stmt = stmt.where(or_(cond, InboundMail.auto_check.is_(True)) if auto_check else cond)
         if category == 'none':
             stmt = stmt.where(InboundMail.category_id.is_(None))
         elif category is not None:
@@ -218,6 +220,45 @@ def counts() -> dict:
         return dict(s.execute(select(InboundMail.status, func.count()).group_by(InboundMail.status)).all())
 
 
+AUTO_STATUSES = ('auto', 'ignored', 'done')  # 사람 없이 이 상태가 되면 '자동 분류 확인'에 올린다
+
+
+def auto_check_count() -> int:
+    """규칙·정기 메일 모음이 자동으로 처리했고 아직 확인하지 않은 메일 수 ('확인 필요' 상태 메일은 빼고)."""
+    with db.SessionLocal() as s:
+        return s.scalar(select(func.count()).select_from(InboundMail).where(
+            InboundMail.auto_check.is_(True), InboundMail.status.notin_(('review', 'failed', 'skipped')))) or 0
+
+
+def confirm_auto(mail_ids: list[int]) -> int:
+    """자동 분류가 맞음 — '확인 필요' 목록에서 뺀다 (처리 결과는 그대로). → 뺀 수."""
+    ids = [int(i) for i in mail_ids or []]
+    with db.transaction() as s:
+        r = s.execute(update(InboundMail).where(InboundMail.id.in_(ids or [0]), InboundMail.auto_check.is_(True))
+                      .values(auto_check=False))
+        return r.rowcount or 0
+
+
+def reject_auto(mail_id: int) -> str:
+    """자동 분류가 틀림 — '확인 필요'로 돌린다. 정기 메일 모음이 넣은 메일이면 모음에서도 빼서 다시 안 모이게.
+    규칙이 이미 만든 일정·업무·부재는 지우지 않는다. → 안내 글."""
+    from services import mail_series
+    m = get_mail(mail_id)
+    if m is None:
+        return ''
+    series = mail_series.get(m['series_id']) if m['series_id'] and m['handled_by'] == mail_series.FILED_BY else None
+    if series:
+        mail_series.exclude(series['id'], [mail_id])
+        msg = f"정기 메일 모음 '{series['name']}'에서 뺐습니다 — 같은 메일은 다시 모이지 않습니다. 확인 필요로 돌렸습니다."
+    else:
+        _update(mail_id, status='review', handled_at=None, handled_by='', auto_check=False,
+                reason=(f"{m['reason']} — 자동 분류가 틀림, 확인 필요" if m['reason'] else '자동 분류가 틀림, 확인 필요')[:500])
+        msg = '확인 필요로 돌렸습니다.' + (' 같은 일이 반복되면 분류 규칙을 고치세요.' if m['rule_id'] else '')
+    if m['status'] == 'auto' and (m['task_ids'] or m['schedule_import_id'] or m['suggestion'].get('absences')):
+        msg += ' 규칙이 이미 반영한 업무·일정·부재는 그대로이니 필요하면 지우세요.'
+    return msg
+
+
 def _update(mail_id: int, *, session=None, **fields):
     with db.transaction(session) as s:
         m = s.get(InboundMail, mail_id)
@@ -240,6 +281,8 @@ def _save_result(mail_id: int, **fields):
         if m.status in HANDLED_BY_PERSON and m.handled_by != MAIL_AUTHOR:
             for k in ('status', 'handled_at', 'handled_by'):
                 fields.pop(k, None)
+        if 'status' in fields:  # 사람 없이 처리했으면 '자동 분류 확인'에 올린다
+            fields['auto_check'] = fields['status'] in AUTO_STATUSES
         _update(mail_id, session=s, **fields)
 
 
@@ -1250,7 +1293,7 @@ def _close(mail_id: int, status: str, by: str) -> int:
                                                           InboundMail.status.in_(('review', 'failed')))))
         for o in others:
             o.status, o.handled_at, o.handled_by = status, now, by
-        _update(mail_id, session=s, status=status, handled_at=now, handled_by=by)
+        _update(mail_id, session=s, status=status, handled_at=now, handled_by=by, auto_check=False)
     return len(others)
 
 
@@ -1328,7 +1371,7 @@ def ignore(mail_id: int, by: str) -> int:
 
 
 def reopen(mail_id: int) -> None:
-    _update(mail_id, status='review', handled_at=None, handled_by='')
+    _update(mail_id, status='review', handled_at=None, handled_by='', auto_check=False)
 
 
 # ── POP3 가져오기 ─────────────────────────────────────────────────────

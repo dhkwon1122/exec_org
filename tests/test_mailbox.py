@@ -1021,3 +1021,48 @@ def test_written_report_mail_records_report_stage():
     assert p['done'] and p['reached'] == {'실': '2026-10-23'} and not p['waiting']
     with pytest.raises(ValueError):
         reporting.record_from_mail(m['id'], t['id'], '없는 단계')
+
+
+def test_rule_auto_and_ignore_wait_for_check_and_person_actions_clear_it():
+    mailbox.save_rule({'field': 'subject', 'pattern': '뉴스레터', 'action': 'ignore'})
+    mailbox.save_rule({'field': 'subject', 'pattern': '[자료요청]', 'action': 'task', 'auto': True})
+    pop = FakePOP([_mail('주간 뉴스레터', 'news@x.com', text='소식', mid='<c@x>'),
+                   _mail('[자료요청] 실적', 'plan@x.com', text='자료 부탁', mid='<b@x>'),
+                   _mail('안내', 'a@x.com', text='참고', mid='<d@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop)
+    by = {m['subject']: m for m in mailbox.list_mails()}
+    news, req = by['주간 뉴스레터'], by['[자료요청] 실적']
+    assert (news['status'], req['status']) == ('ignored', 'auto') and news['auto_check'] and req['auto_check']
+    assert not by['안내']['auto_check'] and mailbox.auto_check_count() == 2
+    msg = mailbox.reject_auto(news['id'])
+    assert mailbox.get_mail(news['id'])['status'] == 'review' and '규칙' in msg
+    assert '업무' in mailbox.reject_auto(req['id'])  # 이미 만든 업무는 그대로라고 알린다
+    mailbox.ignore(req['id'], '나')  # 사람이 처리하면 확인 끝
+    assert not mailbox.get_mail(req['id'])['auto_check'] and mailbox.auto_check_count() == 0
+
+
+def test_inbox_page_lists_auto_mail_under_review_and_answers_it(monkeypatch):
+    import app  # noqa: F401 — 페이지 등록
+    from pages import inbox
+    mailbox.save_rule({'field': 'subject', 'pattern': '뉴스레터', 'action': 'ignore'})
+    pop = FakePOP([_mail('주간 뉴스레터', 'news@x.com', text='소식', mid='<n1@x>'),
+                   _mail('주간 뉴스레터 2', 'news@x.com', text='소식', mid='<n2@x>')])
+    mailbox.fetch_new(connect=lambda cfg: pop)
+    a, b = [m['id'] for m in mailbox.list_mails()]
+    assert "'ib-auto-ok'" in str(inbox.layout()) and "'ib-auto-bad'" in str(inbox.layout())  # 읽기 화면에 빠지지 않게
+    view, opts, *_ = inbox.render_list('review', 0, 'all', False, inbox.PAGE, '', None, [])
+    text = str(view)
+    assert '자동 분류 확인' in text and '규칙' in text
+    assert next(o['label'] for o in opts if o['value'] == 'review').endswith('· 자동 2')
+    style, msg, *_ = inbox.auto_box(a, 0)
+    assert style == {} and '자동 분류됨' in str(msg)
+    monkeypatch.setattr(inbox, 'ctx', type('C', (), {'triggered_id': 'ib-auto-ok',
+                                                     'triggered': [{'value': 1}]})())
+    assert inbox.auto_answer(1, None, a, 0)[0] == 1 and inbox.auto_box(a, 0)[0] == {'display': 'none'}
+    monkeypatch.setattr(inbox, 'ctx', type('C', (), {'triggered_id': 'ib-auto-bad',
+                                                     'triggered': [{'value': 1}]})())
+    inbox.auto_answer(None, 1, b, 0)
+    assert mailbox.get_mail(b)['status'] == 'review'
+    monkeypatch.setattr(inbox, 'ctx', type('C', (), {'triggered_id': 'ib-bulk-ok',
+                                                     'triggered': [{'value': 1}]})())
+    assert inbox.bulk_action(None, None, 1, [a, b], None, 0)[3] == 'warning'  # 확인할 메일이 남지 않음
