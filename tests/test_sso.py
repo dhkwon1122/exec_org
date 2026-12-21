@@ -144,7 +144,7 @@ def test_local_mode_creates_user_without_access(client, monkeypatch):
     assert path == '/'
 
 
-def test_shared_user_db_is_never_written(tmp_path, monkeypatch, client):
+def test_sso_uses_accounts_copied_from_people_and_never_writes_there(tmp_path, monkeypatch, client):
     path = tmp_path / 'people.db'
     eng = create_engine(f'sqlite:///{path}')
     with eng.begin() as c:
@@ -156,10 +156,11 @@ def test_shared_user_db_is_never_written(tmp_path, monkeypatch, client):
                        " '2026-01-01')"), {'h': generate_password_hash('secret-pass')})
     monkeypatch.setenv('DATABASE_URL', f'sqlite:///{path}')
     users.reset()
-    _, p = _callback(client, _token(_start(client), loginid='nobody'))
-    assert 'error=sso_unknown' in p
     _, p = _callback(client, _token(_start(client), loginid='lee'))
     assert p == '/'
+    client.get('/logout')
+    _, p = _callback(client, _token(_start(client), loginid='nobody'))
+    assert 'error=role' in p  # 처음 보는 SSO 아이디는 접속 권한 없는 계정으로만 만들어진다
     with eng.begin() as c:
         assert c.execute(text('SELECT COUNT(*) FROM app_users')).scalar() == 1
 

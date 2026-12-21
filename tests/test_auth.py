@@ -116,8 +116,8 @@ def test_throttle_locks_after_repeated_failures(client):
     assert 'error=locked' in path and '잠시 막혔습니다' in r.get_data(as_text=True)
 
 
-def test_shared_user_db_is_read_only(tmp_path, monkeypatch, client):
-    """People in SAIT 의 app_users(추가 컬럼 포함)를 그대로 읽고, 절대 쓰지 않는다."""
+def _people_db(tmp_path):
+    """People in SAIT 의 app_users(추가 컬럼 포함) 모양."""
     path = tmp_path / 'people.db'
     eng = create_engine(f'sqlite:///{path}')
     with eng.begin() as c:
@@ -126,21 +126,61 @@ def test_shared_user_db_is_read_only(tmp_path, monkeypatch, client):
                        ' must_change_password BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0,'
                        ' perm_view_evaluation BOOLEAN, created_at DATETIME NOT NULL)'))
         c.execute(text("INSERT INTO app_users VALUES ('lee', :h, '이영희', 'executive_org', 'lee@x', 0, 0, NULL,"
-                       " '2026-01-01'), ('temp', :h, '임시', 'executive_org', NULL, 1, 0, NULL, '2026-01-01')"),
+                       " '2026-01-01'), ('temp', :h, '임시', 'executive_org', NULL, 1, 0, NULL, '2026-01-01'),"
+                       " ('park', :h, '박연구', 'researcher', NULL, 0, 0, NULL, '2026-01-01')"),
                   {'h': generate_password_hash('secret-pass')})
-    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{path}')  # tea-meeting-agenda 와 같은 변수명
-    users.reset()
-    assert users.is_shared()
-    assert users.get_user('lee')['name'] == '이영희'
-    with pytest.raises(users.UserDBError):
-        users.create_local_user('x', 'password123', 'x')
+    return path, eng
 
+
+def test_accounts_are_copied_once_from_people_and_then_independent(tmp_path, monkeypatch, client):
+    """처음 로그인 때 People in SAIT 의 접속 가능 계정만 비밀번호째 옮겨 오고, 그 뒤로는 그쪽 DB 없이 로그인한다.
+    그쪽 DB 에는 절대 쓰지 않는다."""
+    path, eng = _people_db(tmp_path)
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{path}')  # tea-meeting-agenda 와 같은 변수명
+    assert _ok(_login(client, 'lee', 'secret-pass'))
+    assert {u['user_id'] for u in users.list_users()} == {'lee', 'temp'}  # 접속 못 하는 역할은 안 가져온다
+    client.get('/logout')
+    monkeypatch.setenv('DATABASE_URL', 'postgresql+psycopg2://x:y@127.0.0.1:1/none')  # People in SAIT 가 멈춤
     assert _ok(_login(client, 'lee', 'secret-pass'))
     client.get('/logout')
-    r, path = _login(client, 'temp', 'secret-pass')
-    assert '임시 비밀번호' in r.get_data(as_text=True)
     with eng.begin() as c:
-        assert c.execute(text('SELECT COUNT(*) FROM app_users')).scalar() == 2
+        assert c.execute(text('SELECT COUNT(*) FROM app_users')).scalar() == 3
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{path}')
+    assert users.import_from_people() == {'added': [], 'skipped': 2}  # 이미 있는 계정은 그대로
+
+
+def test_temporary_password_must_be_changed_before_entering(client):
+    users.create_local_user('kim', 'password123', '김철수', role='executive_org', must_change_password=True)
+    r, path = _login(client, 'kim', 'password123')
+    assert path == '/login/password' and '임시 비밀번호' in r.get_data(as_text=True)
+    assert client.get('/').status_code == 302  # 아직 로그인 아님
+    r = client.post('/login/password', data={'current': 'password123', 'new': 'new-pass-1', 'confirm': 'other'})
+    assert r.status_code == 400 and '서로 다릅니다' in r.get_data(as_text=True)
+    r = client.post('/login/password', data={'current': 'password123', 'new': 'short', 'confirm': 'short'})
+    assert r.status_code == 400
+    r = client.post('/login/password', data={'current': 'password123', 'new': 'new-pass-1', 'confirm': 'new-pass-1'},
+                    follow_redirects=True)
+    assert r.request.path == '/'
+    assert not users.get_user('kim')['must_change_password'] and users.verify('kim', 'new-pass-1')
+    client.get('/logout')
+    assert client.get('/login/password').headers['Location'].endswith('/login')  # 로그인 안 했으면 못 들어온다
+
+
+def test_account_admin_functions():
+    pw = users.add_user('choi', '최담당', 'executive_org', 'choi@x')
+    assert len(pw) == 10 and users.get_user('choi')['must_change_password'] and users.verify('choi', pw)
+    with pytest.raises(ValueError):
+        users.add_user('CHOI', '중복', 'executive_org')
+    users.update_user('choi', '최담당2', '', 'c@x')
+    assert users.get_user('choi')['role'] == '' and users.get_user('choi')['email'] == 'c@x'
+    pw2 = users.reset_password('choi')
+    assert users.verify('choi', pw) is None and users.verify('choi', pw2)
+    with pytest.raises(ValueError):
+        users.change_password('choi', 'wrong', 'new-pass-1')
+    users.change_password('choi', pw2, 'new-pass-1')
+    assert not users.get_user('choi')['must_change_password']
+    users.delete_user('choi')
+    assert users.get_user('choi') is None and users.count() == 0
 
 
 def test_cookie_not_stored_is_reported(client):
@@ -163,3 +203,28 @@ def test_auth_check_script(capsys):
     assert "역할 'recruit'" in capsys.readouterr().out
     assert mod.main(['kim', 'nope']) == 1
     assert '비밀번호가 일치하지 않습니다' in capsys.readouterr().out
+
+
+def test_settings_accounts_tab(monkeypatch, client):
+    import app  # noqa: F401 — 페이지 등록
+    from pages import settings
+    users.create_local_user('kim', 'password123', '김철수', role='executive_org')
+    monkeypatch.setattr(settings.auth, 'current_user', lambda: {'user_id': 'kim', 'name': '김철수'})
+
+    def act(trig, uid, existing=False, name='', email='', role='executive_org'):
+        monkeypatch.setattr(settings, 'ctx', type('C', (), {'triggered_id': trig, 'triggered': [{'value': 1}]})())
+        return settings.account_action(1, None, None, None, uid, existing, name, email, role, 0)
+
+    assert '계정' in str(settings.layout(tab='accounts'))
+    n, msg, color, _ = act('acc-save', 'choi', name='최담당')
+    assert n == 1 and color == 'success' and '임시 비밀번호' in str(msg)
+    assert users.get_user('choi')['must_change_password']
+    rows, _, opts = settings.account_table(0)
+    assert {r['user_id'] for r in rows} == {'kim', 'choi'} and any(o['value'] == '' for o in opts)
+    assert act('acc-save', 'kim', existing=True, role='')[2] == 'warning'  # 본인 역할을 접속 불가로 못 바꿈
+    assert act('acc-delete', 'kim')[2] == 'warning'  # 본인 계정은 못 지움
+    assert act('acc-save', 'choi', existing=True, name='최담당', role='')[2] == 'success'
+    assert users.get_user('choi')['role'] == ''
+    assert act('acc-reset', 'choi')[2] == 'warning' and users.get_user('choi')['must_change_password']
+    assert act('acc-delete', 'choi')[2] == 'secondary' and users.get_user('choi') is None
+    assert act('acc-save', '')[2] == 'warning'

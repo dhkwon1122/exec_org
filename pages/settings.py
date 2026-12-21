@@ -1,4 +1,4 @@
-"""설정: 아침 요약 메일, 메일 분류·자동 처리. 용어집·요약 형식과 같은 진입점."""
+"""설정: 아침 요약 메일, 메일 분류·자동 처리, 계정. 용어집·요약 형식과 같은 진입점."""
 
 import dash
 import dash_bootstrap_components as dbc
@@ -6,19 +6,146 @@ from dash import Input, Output, State, callback, ctx, dash_table, dcc, html, no_
 
 from components import ui
 from components.history_form import task_options
-from services import auth, mail_categories, mailbox, morning_digest
+from services import auth, mail_categories, mailbox, morning_digest, users
 
 dash.register_page(__name__, path='/settings', name='설정', title='업무 기록 · 설정')
 
 
 def layout(tab='digest', sender='', **_):
-    return html.Div(
-        [
-            ui.page_head('설정'),
-            ui.settings_tabs('mail' if tab == 'mail' else 'digest'),
-            mail_settings(sender) if tab == 'mail' else digest_settings(),
-        ]
-    )
+    tab = tab if tab in ('mail', 'accounts') else 'digest'
+    body = {'mail': lambda: mail_settings(sender), 'accounts': account_settings}.get(tab, digest_settings)()
+    return html.Div([ui.page_head('설정'), ui.settings_tabs(tab), body])
+
+
+# ── 계정 (People in SAIT 와 분리된 이 앱만의 계정 — services/users.py) ─────────────
+
+ROLE_LABELS = {'executive_org': '임원조직 담당자'}
+
+
+def _role_label(role: str) -> str:
+    if not role:
+        return '(접속 안 됨)'
+    return ROLE_LABELS.get(role, role) + ('' if role in auth.allowed_roles() else ' (접속 안 됨)')
+
+
+def _role_options(extra=()) -> list[dict]:
+    roles = sorted(auth.allowed_roles()) + sorted(set(extra) - auth.allowed_roles() - {''})
+    return [{'label': _role_label(r), 'value': r} for r in roles] + [{'label': '(접속 안 됨)', 'value': ''}]
+
+
+def _account_rows() -> list[dict]:
+    return [{'user_id': u['user_id'], 'name': u['name'], 'role': u['role'], 'role_label': _role_label(u['role']),
+             'email': u['email'], 'state': '임시 비밀번호' if u['must_change_password'] else ''}
+            for u in users.list_users()]
+
+
+def account_settings():
+    me = auth.current_user() or {}
+    return html.Div([
+        html.P('이 시스템의 계정은 People in SAIT 와 따로 관리합니다 — 그쪽이 멈춰도 로그인에는 영향이 없고, '
+               '비밀번호를 바꿔도 서로 반영되지 않습니다. 새 계정과 임시 비밀번호는 처음 로그인할 때 새 비밀번호를 '
+               '정하게 됩니다.', className='small text-muted'),
+        html.Div([html.A([html.I(className='bi bi-key me-1'), f"내 비밀번호 바꾸기 ({me.get('user_id', '')})"],
+                         href='/login/password', className='btn btn-sm btn-outline-secondary me-2'),
+                  dbc.Button([html.I(className='bi bi-cloud-download me-1'), 'People in SAIT 계정 옮겨 오기'],
+                             id='acc-import', size='sm', color='secondary', outline=True,
+                             title='People in SAIT 에서 임원조직 담당자 역할인 계정 중 여기 없는 것만 비밀번호째 가져옵니다',
+                             style={} if users.people_db_url() else {'display': 'none'})],
+                 className='mb-3'),
+        dbc.Alert(id='acc-msg', is_open=False, dismissable=True, className='small py-2'),
+        dcc.Store(id='acc-refresh', data=0),
+        dbc.Row([
+            dbc.Col(dash_table.DataTable(
+                id='acc-table', row_selectable='single', selected_rows=[], page_size=20,
+                columns=[{'name': '아이디', 'id': 'user_id'}, {'name': '이름', 'id': 'name'},
+                         {'name': '역할', 'id': 'role_label'}, {'name': '메일', 'id': 'email'},
+                         {'name': '상태', 'id': 'state'}],
+                style_cell={'textAlign': 'left', 'fontSize': '0.85rem', 'fontFamily': 'inherit'},
+                style_data_conditional=[{'if': {'filter_query': '{role_label} contains "접속 안 됨"'}, 'color': '#888'}]),
+                lg=7),
+            dbc.Col(dbc.Card(dbc.CardBody([
+                html.Div(id='acc-form-title', className='fw-semibold small mb-2', children='새 계정'),
+                dbc.Label('아이디', className='small mb-0'),
+                dbc.Input(id='acc-id', size='sm', className='mb-2', placeholder='로그인 아이디 (AD 아이디와 같게)'),
+                dbc.Label('이름', className='small mb-0'),
+                dbc.Input(id='acc-name', size='sm', className='mb-2'),
+                dbc.Label('메일', className='small mb-0'),
+                dbc.Input(id='acc-email', size='sm', type='email', className='mb-2'),
+                dbc.Label('역할', className='small mb-0'),
+                dbc.Select(id='acc-role', size='sm', className='mb-3', options=_role_options(), value='executive_org'),
+                html.Div([
+                    dbc.Button('저장', id='acc-save', size='sm', color='primary', className='me-1'),
+                    dbc.Button('새 계정', id='acc-new', size='sm', color='secondary', outline=True, className='me-1'),
+                    dbc.Button('임시 비밀번호 발급', id='acc-reset', size='sm', color='warning', outline=True,
+                               className='me-1', disabled=True),
+                    dbc.Button('삭제', id='acc-delete', size='sm', color='danger', outline=True, disabled=True),
+                ], className='d-flex flex-wrap gap-1'),
+                html.Div('새 계정을 저장하면 임시 비밀번호가 나옵니다 — 본인에게 전해 주세요.',
+                         className='small text-muted mt-2'),
+            ])), lg=5),
+        ], className='g-3'),
+    ])
+
+
+@callback(Output('acc-table', 'data'), Output('acc-table', 'selected_rows'), Output('acc-role', 'options'),
+          Input('acc-refresh', 'data'))
+def account_table(_):
+    rows = _account_rows()
+    return rows, [], _role_options(r['role'] for r in rows)
+
+
+@callback(Output('acc-id', 'value'), Output('acc-id', 'disabled'), Output('acc-name', 'value'),
+          Output('acc-email', 'value'), Output('acc-role', 'value'), Output('acc-form-title', 'children'),
+          Output('acc-reset', 'disabled'), Output('acc-delete', 'disabled'),
+          Input('acc-table', 'selected_rows'), Input('acc-new', 'n_clicks'), State('acc-table', 'data'))
+def account_form(selected, _new, rows):
+    if ctx.triggered_id == 'acc-new' or not selected or not rows or selected[0] >= len(rows):
+        return '', False, '', '', 'executive_org', '새 계정', True, True
+    r = rows[selected[0]]
+    return r['user_id'], True, r['name'], r['email'], r['role'], f"{r['user_id']} 고치기", False, False
+
+
+@callback(Output('acc-refresh', 'data'), Output('acc-msg', 'children'), Output('acc-msg', 'color'),
+          Output('acc-msg', 'is_open'),
+          Input('acc-save', 'n_clicks'), Input('acc-reset', 'n_clicks'), Input('acc-delete', 'n_clicks'),
+          Input('acc-import', 'n_clicks'),
+          State('acc-id', 'value'), State('acc-id', 'disabled'), State('acc-name', 'value'),
+          State('acc-email', 'value'), State('acc-role', 'value'), State('acc-refresh', 'data'),
+          prevent_initial_call=True)
+def account_action(_s, _r, _d, _i, uid, existing, name, email, role, n):
+    """계정 저장(새로 만들기·고치기)·임시 비밀번호·삭제·People in SAIT 에서 옮겨 오기."""
+    if not ctx.triggered or not ctx.triggered[0]['value']:
+        return no_update, no_update, no_update, no_update
+    me = (auth.current_user() or {}).get('user_id', '')
+    uid, trig = (uid or '').strip(), ctx.triggered_id
+    try:
+        if trig == 'acc-import':
+            r = users.import_from_people()
+            names = ', '.join(r['added'])
+            return (n or 0) + 1, (f"{len(r['added'])}개 계정을 옮겨 왔습니다 ({names})." if r['added'] else
+                                  '새로 옮겨 올 계정이 없습니다.') + (f" 이미 있는 {r['skipped']}개는 그대로 두었습니다."
+                                                                if r['skipped'] else ''), 'success', True
+        if not uid:
+            return no_update, '아이디를 적으세요.', 'warning', True
+        if trig == 'acc-delete':
+            if uid == me:
+                return no_update, '지금 로그인한 본인 계정은 지울 수 없습니다.', 'warning', True
+            users.delete_user(uid)
+            return (n or 0) + 1, f'{uid} 계정을 지웠습니다.', 'secondary', True
+        if trig == 'acc-reset':
+            pw = users.reset_password(uid)
+            return (n or 0) + 1, [f'{uid} 임시 비밀번호: ', html.Code(pw, className='fs-6'),
+                                  ' — 본인에게 전해 주세요. 로그인하면 새 비밀번호를 정합니다.'], 'warning', True
+        if uid == me and role not in auth.allowed_roles():
+            return no_update, '본인 계정의 역할을 접속 안 되는 역할로 바꿀 수 없습니다.', 'warning', True
+        if existing:
+            users.update_user(uid, name, role, email)
+            return (n or 0) + 1, f'{uid} 계정을 저장했습니다.', 'success', True
+        pw = users.add_user(uid, name, role, email)
+        return (n or 0) + 1, [f'{uid} 계정을 만들었습니다. 임시 비밀번호: ', html.Code(pw, className='fs-6'),
+                              ' — 본인에게 전해 주세요. 처음 로그인할 때 새 비밀번호를 정합니다.'], 'success', True
+    except (ValueError, users.UserDBError) as e:
+        return no_update, str(e), 'danger', True
 
 
 def digest_settings():

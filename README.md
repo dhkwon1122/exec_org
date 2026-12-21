@@ -232,19 +232,23 @@ docker compose exec app python scripts/build_embeddings.py --kinds inbox mail re
 
 ## 로그인과 접근 권한
 
-- **계정**: `DATABASE_URL`(tea-meeting-agenda 와 같은 이름·값, 또는 `USER_DATABASE_URL`)에 People in SAIT 의 PostgreSQL 을 지정하면 그 `app_users` 계정·비밀번호로
-  로그인한다. 이 테이블은 다른 시스템도 함께 쓰므로 **읽기만** 하고(쓰기·스키마 변경 없음), 계정 생성·비밀번호 변경은
-  People in SAIT 에서 한다. 임시 비밀번호 상태(`must_change_password`)인 계정은 로그인을 막는다.
-- **접속 권한**: `app_users.role` 이 `executive_org`(임원조직 담당자)인 계정만 로그인된다. 그 외 역할은 계정이 있어도
+- **계정**: 이 앱 DB 의 `app_users` 에 **따로** 둔다 — People in SAIT DB 가 멈춰도 로그인·사용에 영향이 없다.
+  계정 만들기·역할·임시 비밀번호는 **설정 > 계정**에서(또는 `scripts/create_user.py`). 새 계정·임시 비밀번호는 첫 로그인 때
+  새 비밀번호를 정하는 화면(`/login/password`)이 먼저 나오고, 본인 비밀번호도 거기서 바꾼다.
+- **처음 옮겨 오기**: 이 앱에 계정이 하나도 없고 `DATABASE_URL`(People in SAIT DB)이 있으면, 첫 로그인 때 그쪽 계정 중
+  접속 가능한 역할만 비밀번호 해시째 복사한다(같은 비밀번호로 들어온다). 그 뒤로는 서로 따로이고, 설정 > 계정의
+  'People in SAIT 계정 옮겨 오기'로 없는 계정만 더 가져올 수 있다. People in SAIT 쪽에는 절대 쓰지 않는다.
+- **접속 권한**: 역할이 `executive_org`(임원조직 담당자)인 계정만 로그인된다. 그 외 역할은 계정이 있어도
   막힌다. 허용 역할은 `EXEC_ORG_ROLES`로 바꿀 수 있다(쉼표 구분).
-- 역할은 매 요청마다 사용자 DB 에서 다시 확인하므로, People in SAIT 에서 역할이 바뀌면 이미 로그인한 사람도
+- 역할은 매 요청마다 계정 DB 에서 다시 확인하므로, 설정 > 계정에서 역할을 바꾸면 이미 로그인한 사람도
   다음 클릭부터 막힌다.
 - 모든 화면·Dash 콜백·첨부파일 다운로드가 로그인 뒤에만 열린다. 로그인 5회 실패 시 10분 잠금, 세션 8시간,
   HttpOnly·SameSite 쿠키(이름 `exec_org_session`), 로그인 요청 출처(Origin) 확인, 응답 캐시 금지(no-store).
   로그인 전에는 쿠키를 쓰지 않고 성공했을 때만 세션 쿠키를 준다 (tea-meeting-agenda 와 같은 흐름).
-- **로그인이 안 될 때**: `docker compose exec app python scripts/auth_check.py <아이디> <비밀번호>` 로 사용자 DB 연결 →
+- **로그인이 안 될 때**: `docker compose exec app python scripts/auth_check.py <아이디> <비밀번호>` 로 업무 기록 DB 연결 →
   계정 → 비밀번호 → 역할 → 세션 키를 단계별로 확인하고, `docker compose logs app | grep login` 으로 실패 사유를 본다.
-- 단독 실행/개발: `DATABASE_URL`·`USER_DATABASE_URL`을 비우면 로컬 `app_users`를 쓴다 → `python scripts/create_user.py <아이디> <이름>`
+- 화면에 들어갈 수 없을 때(첫 계정, 비밀번호 분실): `python scripts/create_user.py <아이디> <이름>`,
+  `python scripts/create_user.py --reset <아이디>`(임시 비밀번호), `--import-people`(People in SAIT 계정 옮겨 오기)
 
 ### AD SSO (ADFS)
 
@@ -271,7 +275,7 @@ services/db.py          DB 연결·테이블 정의 (tasks, history, references_
 services/store.py       CRUD + 자동 이력 기록 + 이력 검색 (화면은 이 모듈의 dict만 사용)
 services/llm.py         OpenAI 호환 LLM 호출, 원문 → 제목·요약·키워드
 services/enrich.py      AI 정리 백그라운드 처리 (스레드풀)
-services/users.py       사용자 DB(app_users) 조회·비밀번호 확인 — 공유 DB 는 읽기 전용
+services/users.py       계정(이 앱 DB 의 app_users)·비밀번호 — People in SAIT 에서는 처음 한 번 읽어 오기만
 services/auth.py        역할 기반 접속 제한, 로그인 세션, 로그인 시도 제한
 services/sso.py         AD SSO(ADFS) — 로그인 주소 만들기, id_token 서명·만료·nonce 검증, 클레임 추출
 components/ui.py        배지·아이콘·이력 카드·검색어 강조 등 공용 표시 조각

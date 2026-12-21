@@ -57,7 +57,8 @@ def mail_tabs(active):
 
 def settings_tabs(active):
     return section_tabs([('digest', '아침 요약 메일', '/settings'), ('mail', '메일 자동 처리', '/settings?tab=mail'),
-        ('/glossary', '용어집', '/glossary'), ('/formats', '요약 형식', '/formats')], active)
+        ('/glossary', '용어집', '/glossary'), ('/formats', '요약 형식', '/formats'),
+        ('accounts', '계정', '/settings?tab=accounts')], active)
 
 
 def record_button(task=0, person=0, ref=0, other=0, context='global', label='기록 추가', **kwargs):

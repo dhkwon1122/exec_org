@@ -183,9 +183,9 @@ _PASSWORD_FORM = '''<form method="post" action="/login" autocomplete="on">
 _LOGIN_ERRORS = {
     'invalid': '아이디 또는 비밀번호가 올바르지 않습니다.',
     'locked': '로그인 실패가 반복되어 잠시 막혔습니다. 10분 뒤 다시 시도하세요.',
-    'must_change_password': '임시 비밀번호 상태입니다. People in SAIT 에서 비밀번호를 먼저 바꾼 뒤 로그인하세요.',
+    'must_change_password': '임시 비밀번호 상태입니다. 새 비밀번호를 정한 뒤 들어갑니다.',
     'role': '임원조직 담당자만 사용할 수 있는 시스템입니다.',
-    'userdb': '사용자 DB 에 연결할 수 없습니다. 관리자에게 문의하세요 (scripts/auth_check.py 로 진단).',
+    'userdb': '계정 DB 에 연결할 수 없습니다. 관리자에게 문의하세요 (scripts/auth_check.py 로 진단).',
     'origin': '다른 사이트에서 보낸 로그인 요청이라 거부했습니다. 주소창에 이 시스템 주소를 직접 입력해 접속하세요.',
     'cookie': ('로그인은 성공했지만 브라우저가 로그인 쿠키를 저장하지 않았습니다. '
                '브라우저의 쿠키 차단 설정이나 사내 프록시 설정을 확인하세요.'),
@@ -195,7 +195,7 @@ _LOGIN_ERRORS = {
     'sso_nonce': 'SSO 로그인 요청이 만료되었거나 이 브라우저에서 시작한 요청이 아닙니다. 다시 로그인하세요.',
     'sso_keys': 'SSO 서명 인증서를 확인할 수 없습니다. 관리자에게 문의하세요 (SSO_CERT_FILE / SSO_JWKS_URL).',
     'sso_claims': 'SSO 로그인 정보에 로그인 ID 가 없습니다. 관리자에게 문의하세요 (SSO_CLAIM_LOGIN_ID).',
-    'sso_unknown': '사용자 DB 에 계정이 없습니다. People in SAIT 에 계정이 있어야 합니다.',
+    'sso_unknown': '계정이 없습니다. 업무 기록 담당자에게 계정을 요청하세요.',
     'sso_only': 'AD 계정(SSO)으로만 로그인할 수 있습니다.',
 }
 
@@ -203,8 +203,6 @@ _LOGIN_ERRORS = {
 def _login_page(error_code: str = '', user_id: str = ''):
     if sso.enabled():
         hint = 'AD 계정으로 로그인하세요 (임원조직 담당자 전용).'
-    elif users.is_shared():
-        hint = 'People in SAIT 계정으로 로그인하세요 (임원조직 담당자 전용).'
     else:
         hint = '계정으로 로그인하세요 (임원조직 담당자 전용).'
     parts = [_SSO_BUTTON] if sso.enabled() else []
@@ -246,11 +244,58 @@ def login():
               f"Referer={flask.request.headers.get('Referer')!r} Host={flask.request.host!r}", flush=True)
         return flask.redirect('/login?' + urlencode({'error': 'origin'}))
     user, code = auth.login(user_id, form.get('password', ''), client=flask.request.remote_addr or '')
+    if code == 'must_change_password':
+        print(f'[login] 임시 비밀번호 → 새 비밀번호 정하기 user_id={user_id!r}', flush=True)
+        return flask.redirect('/login/password')
     if user is None:
         print(f'[login] 실패 user_id={user_id!r} 사유={code} client={flask.request.remote_addr}', flush=True)
         return flask.redirect('/login?' + urlencode({'error': code, 'user_id': user_id}))
     print(f'[login] 성공 user_id={user_id!r}', flush=True)
     # 세션 쿠키가 브라우저에 실제로 저장됐는지 한 번 확인하고 들어간다
+    return flask.redirect('/login/check')
+
+
+_PASSWORD_HTML = '''<form method="post" action="/login/password" autocomplete="off">
+<div class="mb-3"><label class="form-label">지금 비밀번호{temp}</label>
+<input class="form-control" type="password" name="current" autocomplete="current-password" autofocus required></div>
+<div class="mb-3"><label class="form-label">새 비밀번호 ({min}자 이상)</label>
+<input class="form-control" type="password" name="new" autocomplete="new-password" minlength="{min}" required></div>
+<div class="mb-3"><label class="form-label">새 비밀번호 확인</label>
+<input class="form-control" type="password" name="confirm" autocomplete="new-password" minlength="{min}" required></div>
+<button class="btn btn-primary w-100" type="submit">비밀번호 바꾸기</button>
+</form>{back}'''
+
+
+def _password_page(uid: str, error: str = '', status: int = 200):
+    pending = not auth.current_user()
+    hint = (f"{escape(uid)} — 임시 비밀번호입니다. 새 비밀번호를 정하면 바로 들어갑니다." if pending
+            else f'{escape(uid)} — 비밀번호 바꾸기')
+    form = _PASSWORD_HTML.format(min=users.MIN_PASSWORD, temp=' (받은 임시 비밀번호)' if pending else '',
+                                 back='' if pending else '<div class="text-center mt-3"><a class="small" href="/">'
+                                                         '돌아가기</a></div>')
+    body = _LOGIN_HTML.format(css=dbc.themes.BOOTSTRAP, hint=hint, body=form,
+                              error=f'<div class="alert alert-danger py-2 small">{escape(error)}</div>' if error else '')
+    return flask.Response(body, status=status, mimetype='text/html')
+
+
+@server.route('/login/password', methods=['GET', 'POST'])
+def change_password():
+    """비밀번호 바꾸기 — 임시 비밀번호로 막 로그인한 사람, 또는 로그인한 사람(설정 > 계정의 링크)."""
+    uid = auth.password_change_user()
+    if not uid:
+        return flask.redirect('/login')
+    if flask.request.method == 'GET':
+        return _password_page(uid)
+    if _cross_site_post():
+        return flask.redirect('/login?' + urlencode({'error': 'origin'}))
+    form = flask.request.form
+    if form.get('new', '') != form.get('confirm', ''):
+        return _password_page(uid, '새 비밀번호가 서로 다릅니다.', 400)
+    try:
+        auth.finish_password_change(form.get('current', ''), form.get('new', ''))
+    except (ValueError, users.UserDBError) as e:
+        return _password_page(uid, str(e), 400)
+    print(f'[login] 비밀번호 바꿈 user_id={uid!r}', flush=True)
     return flask.redirect('/login/check')
 
 
