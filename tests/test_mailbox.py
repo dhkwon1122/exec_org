@@ -403,6 +403,13 @@ def test_link_or_create_task_from_any_mail():
     assert store.get_task(new_id)['source_mail_id'] is None and store.task_sources(new_id)['mails'] == []
     with pytest.raises(ValueError):
         mailbox.link_task(m['id'], 9999, '나')
+    # 메일 화면에서 연결된 업무를 완료·되돌리기 — 이력에 상태 변경이 남는다
+    done = mailbox.set_task_status(m['id'], t['id'], '완료', '나')
+    assert done['status'] == '완료' and done['done_at']
+    assert any(h['entry_type'] == '상태변경' and '→ 완료' in h['content'] for h in store.list_history(t['id']))
+    assert not mailbox.set_task_status(m['id'], t['id'], '진행중', '나')['done_at']
+    with pytest.raises(ValueError):  # 연결 안 된 업무(방금 끊은 업무)는 바꾸지 않는다
+        mailbox.set_task_status(m['id'], new_id, '완료', '나')
 
 
 ABSENCE_TEXT = """이번 주 임원 부재 현황입니다.

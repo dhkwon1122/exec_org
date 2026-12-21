@@ -587,6 +587,17 @@ def link_task(mail_id: int, task_id: int, by: str) -> bool:
         return True
 
 
+def set_task_status(mail_id: int, task_id: int, status: str, by: str) -> dict:
+    """받은 메일 화면에서 이 메일과 연결된 업무의 상태를 바꾼다 — 회신으로 업무가 끝났을 때 '완료',
+    잘못 눌렀으면 '진행중'으로. 업무 이력에 '상태변경'이 남는다(store.update_task). → 바뀐 업무."""
+    m = get_mail(mail_id)
+    if m is None:
+        raise ValueError('메일을 찾을 수 없습니다.')
+    if task_id not in m['task_ids']:
+        raise ValueError('이 메일과 연결된 업무가 아닙니다.')
+    return store.update_task(task_id, author=by, status=status)
+
+
 def _spread_to_thread(s, mail_id: int, task_ids: list[int], by: str) -> int:
     """같은 스레드(RE:/FW:)의 다른 메일도 task_ids 업무에 연결 — 아직 안 걸린 메일만 원문을 업무 기록으로.
     → 새로 연결한 메일 수."""
