@@ -909,6 +909,14 @@ def render_links(sel, _):
             ui.status_badge(t['status']), ui.task_link(t),
             html.Span(reporting.label(t), className='text-muted') if t.get('report_target') else None,
             html.Span(className='me-auto'),
+            # 보고 단계뿐 아니라 업무 자체를 끝낼 때 — 완료면 '다시 진행'으로 되돌린다
+            (dbc.Button([html.I(className='bi bi-arrow-counterclockwise me-1'), '다시 진행'],
+                        id={'type': 'ib-task-status', 'id': t['id'], 'to': 'open'}, color='link', size='sm',
+                        className='text-muted p-0', title='완료를 취소하고 진행중으로')
+             if t['status'] == '완료' else
+             dbc.Button([html.I(className='bi bi-check2-circle me-1'), '완료'],
+                        id={'type': 'ib-task-status', 'id': t['id'], 'to': 'done'}, color='success', outline=True,
+                        size='sm', className='py-0', title='이 업무를 완료 상태로 (업무 이력에 상태 변경이 남음)')),
             dbc.Button(html.I(className='bi bi-x'), id={'type': 'ib-unlink', 'id': t['id']}, color='link', size='sm',
                        className='text-muted p-0', title='연결 끊기 (업무와 기록은 그대로)'),
         ], className='d-flex align-items-center gap-2 small py-1') for t in linked
@@ -1090,14 +1098,21 @@ def _thread_card(mail_id: int, tasks: dict):
           Output('ib-msg', 'is_open', allow_duplicate=True), Output('ib-msg', 'color', allow_duplicate=True),
           Input('ib-link', 'n_clicks'), Input('ib-link-done', 'n_clicks'),
           Input({'type': 'ib-unlink', 'id': ALL}, 'n_clicks'),
+          Input({'type': 'ib-task-status', 'id': ALL, 'to': ALL}, 'n_clicks'),
           State('ib-sel', 'data'), State('ib-link-task', 'value'), State('ib-refresh', 'data'),
           prevent_initial_call=True)
-def link_actions(_l, _ld, _u, sel, task_id, n):
+def link_actions(_l, _ld, _u, _s, sel, task_id, n):
     trig = ctx.triggered_id
     if not sel or not ctx.triggered or not ctx.triggered[0]['value']:
         return no_update, no_update, no_update, no_update
     by = auth.current_name()
     try:
+        if isinstance(trig, dict) and trig.get('type') == 'ib-task-status':
+            # id 에는 영문 값만 — 한글이 들어간 패턴 id 는 Dash 가 눌린 버튼을 찾지 못한다(triggered 값이 비어 버림)
+            t = mailbox.set_task_status(sel, trig['id'], '완료' if trig['to'] == 'done' else '진행중', by)
+            done = t['status'] == '완료'
+            return ((n or 0) + 1, [f"#{t['id']} {t['title']} — " + ('완료했습니다. ' if done else '진행중으로 되돌렸습니다. '),
+                                   dcc.Link('업무 열기', href=f"/task/{t['id']}")], True, 'success' if done else 'secondary')
         if isinstance(trig, dict):
             cnt = mailbox.unlink_task(sel, trig['id'])
             return ((n or 0) + 1, f"#{trig['id']} 업무와 연결을 끊었습니다" + (f' (같은 스레드 메일 {cnt}통)' if cnt > 1 else '')
