@@ -13,12 +13,13 @@ Researcher-board 는 헤드카운트 원천을 정제해 PostgreSQL(DATABASE_URL
   잘못 합칠 수 있으므로 새로 추가한다.
 - 새로 추가하는 임원에게는 '성+직위' 별칭(예: 김부사장, 김 부사장, 영문 직급은 김마스터·김 Master)을 넣어 원문 자동 연결이 바로 되게
   한다. 같은 성·직위의 임원이 여럿이면 누구인지 모호하므로 넣지 않는다.
-- 과거 임원(월별 이력 researchers_history 에서 한 번이라도 임원 직급이었던 사람, 지금은 아님)도 '추적 중지' 상태로
-  추가할 수 있게 제안한다 — 목록·자동 연결에서는 빠지고, 그 사람의 기록·경력은 이어 볼 수 있다.
+- 과거 임원(월별 이력 researchers_history 에서 한 번이라도 임원 직급이었던 사람, 지금은 아님)도 추가할 수 있게
+  제안한다 — 퇴직·전출(hr_state='former')이지만 추적 상태로 넣어 기록을 계속 남길 수 있다(임원 목록 기본 화면은
+  재직만이라 거기엔 안 보이고, '전체 보기'·기록 입력의 임원 고르기·원문 자동 연결에는 나온다).
 - 사번이 연결된 모든 임원의 경력 이력(직급·소속이 바뀐 달, 인사발령 hr_orders)을 반영할 때마다 person_career 에
   쌓는다. 원천에서 사라져도 지우지 않는다(누적).
-- People in SAIT 최신 인원 목록에 더 이상 없는 임원(퇴임·이동 등)은 지우거나 추적 중지하지 않고
-  결과에 알려만 준다 — 기록은 그대로 남아야 하므로 판단은 사람이 한다.
+- People in SAIT 최신 인원 목록에서 새로 빠진 임원(퇴임·이동 등)은 지우거나 추적 중지하지 않고 퇴직·전출로만 표시하고
+  결과에 알려 준다 — 추적은 그대로라 기록을 계속 남길 수 있다.
 """
 import json
 import os
@@ -335,7 +336,7 @@ def plan_sync() -> dict:
 
     items 의 각 제안은 key 로 골라 apply_sync 에 넘긴다.
     - add  : 새 (현재) 임원 추가
-    - past : 과거 임원 추가 — 추적 중지 상태로 (목록·자동 연결에서는 빠지고 기록·경력은 이어 볼 수 있게)
+    - past : 과거 임원 추가 — 퇴직·전출(hr_state='former')이지만 추적 상태로 (기록을 계속 남길 수 있게)
     - link : 직접 등록해 둔 같은 이름(유일)에 사번 연결
     - set  : 이미 연결된 (현재) 임원의 이름·직위·소속이 People in SAIT 값과 다름 → 덮어쓸지.
              지난번에 유지하기로 한 값과 같으면 kept=True (기본 선택 해제)
@@ -408,8 +409,10 @@ def plan_sync() -> dict:
         if not diffs and p.source_id == sid and not is_past:
             unchanged += 1
     seen = {e['source_id'] for e in execs}
+    # 이번에 새로 빠진 임원만 — 이미 퇴직·전출(former)로 아는 사람(과거 임원 포함)은 추적 상태여도 다시 알리지 않는다
     missing = [f'{p.name} {p.position}'.strip() for p in people
-               if p.source_id and p.source_id not in seen and p.active and p.role != 'leader' and not p.exec_manual]
+               if p.source_id and p.source_id not in seen and p.active and p.role != 'leader' and not p.exec_manual
+               and p.hr_state != 'former']
     return {'total': len(execs), 'past_total': len(past), 'items': items, 'unchanged': unchanged,
             'missing': missing, 'career_new': career_new, 'seen': sorted(seen)}
 
@@ -458,7 +461,7 @@ def apply_sync(plan: dict, keys) -> dict:
                     continue
                 hr = {f: str(v) for f, v in (it.get('hr') or {}).items() if f in HR_FIELDS}
                 s.add(Person(name=it['name'], position=it['position'], org=it['org'], source_id=sid,
-                             aliases=', '.join(it['aliases']), synced_at=now, active=it['kind'] == 'add',
+                             aliases=', '.join(it['aliases']), synced_at=now, active=True,
                              hr_state='current' if it['kind'] == 'add' else 'former', **hr))
                 sources.add(sid)
                 (added if it['kind'] == 'add' else past_added).append(it['name'])

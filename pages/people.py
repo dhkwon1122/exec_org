@@ -255,7 +255,7 @@ def add_person(_o, _c, _s, name, position, org, aliases, note, sid=''):
 _PLAN_KINDS = [('add', '새 임원 추가'), ('past', '과거 임원 추가'), ('link', '직접 등록한 임원에 사번 연결'),
                ('set', '정보 변경 — 덮어쓸지')]
 _PLAN_HINTS = {'add': "'성+직위' 별칭(예: 김부사장)도 함께 넣습니다",
-               'past': '지금은 임원이 아닌 사람 — 추적 중지 상태로 넣어 목록·자동 연결에서는 빠지고 기록·경력은 이어 봅니다',
+               'past': '지금은 임원이 아닌 사람 — 퇴직·전출로 넣되 추적 상태로 두어 기록을 계속 남깁니다(재직 임원 목록에는 안 보임)',
                'link': '연결해야 아래 정보 변경도 반영됩니다',
                'set': '왼쪽이 지금 값, 오른쪽이 People in SAIT 값'}
 
@@ -300,7 +300,8 @@ def _plan_view(plan: dict) -> list:
                 [o['value'] for o in opts if o['value'] in keys]]
     missing = plan['missing']
     out += [['People in SAIT 최신 인원에 없는 임원(퇴임·이동?): ', ', '.join(missing),
-             ' — 더 추적하지 않으려면 임원 화면에서 "추적 중지"'] if missing else '', bool(missing)]
+             ' — 반영하면 퇴직·전출로 표시되고 추적은 계속됩니다(멈추려면 임원 화면에서 "추적 중지")'] if missing else '',
+            bool(missing)]
     out.append(sorted(set(people_sync.ALL_FIELDS) - people_sync.protected_fields()))  # 덮어쓸 항목
     return out
 
