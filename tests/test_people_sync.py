@@ -220,8 +220,10 @@ def test_past_executives_and_career_accumulate(env):
     r = people_sync.apply_sync(plan, people_sync.default_keys(plan))
     assert sorted(r['past_added']) == ['정퇴임', '한과거'] and len(r['added']) == 7
     by_name = {p['name']: p for p in store.list_people(include_inactive=True)}
-    assert by_name['한과거']['active'] is False  # 추적 중지 상태 — 목록·자동 연결에서 빠짐
-    assert all(p['name'] != '한과거' for p in store.list_people())
+    # 퇴직·전출(former)이지만 추적 상태 — 기록 입력·원문 자동 연결에 나오고, 재직 임원 목록에서만 빠진다
+    assert by_name['한과거']['active'] is True and by_name['한과거']['hr_state'] == 'former'
+    assert any(p['name'] == '한과거' for p in store.list_people())
+    assert all(p['name'] != '한과거' for p in store.list_people(include_inactive=True, employed_only=True))
 
     kim = store.list_career(by_name['김영수']['id'])
     assert [(c['date'], c['kind'], c['position'], c['org'], c['title']) for c in kim] == [
