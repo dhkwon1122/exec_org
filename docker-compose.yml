@@ -1,7 +1,7 @@
 # 업무 기록(exec_org) 실행 구성 (Researcher-board docker-compose.yml 과 같은 방식)
 #
 # 사용:
-#   cp .env.example .env              # DATABASE_URL(People in SAIT 사용자 DB) 등 채우기 — tea-meeting-agenda 와 같은 값
+#   cp .env.example .env              # DATABASE_URL(People in SAIT DB — 임원 정보·처음 계정 옮겨 오기용) 등 채우기
 #                                     # + EXEC_DB_PASSWORD(이 앱 전용 PostgreSQL 비밀번호) 필수
 #   sudo scripts/fix_data_ownership.sh  # 처음 한 번 — ./data 를 컨테이너 사용자(uid 10001) 소유로
 #   docker compose up -d --build       # http://<서버>:8502  (exec-db PostgreSQL 이 함께 뜬다)
@@ -59,7 +59,7 @@ services:
     container_name: exec_org_app
     restart: unless-stopped
     # .env 의 값을 통째로 컨테이너에 넣는다 (tea-meeting-agenda 와 같은 방식).
-    #   DATABASE_URL   People in SAIT 사용자 DB(app_users) — tea-meeting-agenda 의 .env 값 그대로
+    #   DATABASE_URL   People in SAIT DB — 임원 정보 불러오기·처음 계정 옮겨 오기용 (로그인은 이 앱 계정으로)
     #   SESSION_SECRET 세션 서명 키 (비우면 ./data/.flask_secret_key 자동 생성)
     #   EXEC_DB_PASSWORD       이 앱 전용 PostgreSQL(exec-db) 비밀번호
     env_file:

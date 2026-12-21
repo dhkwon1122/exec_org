@@ -1,7 +1,7 @@
 """People in SAIT(Researcher-board) 인사 정보에서 임원 기본 정보 불러오기.
 
-Researcher-board 는 헤드카운트 원천을 정제해 같은 PostgreSQL(DATABASE_URL — 로그인용 app_users 와
-같은 DB)의 researchers 테이블에 적재한다. 그 position(직급) 컬럼은 원본 영문 임원 표기를
+Researcher-board 는 헤드카운트 원천을 정제해 PostgreSQL(DATABASE_URL 또는 PEOPLE_DATABASE_URL —
+로그인과는 상관없다, 계정은 이 앱 DB 에 따로 있다)의 researchers 테이블에 적재한다. 그 position(직급) 컬럼은 원본 영문 임원 표기를
 상무/부사장/사장/고문 으로 바꿔 둔 값이고, Master·Fellow 처럼 매핑 없는 직급은 원본 영문 그대로라,
 이 값으로 임원만 골라 이름·직급·소속을 가져온다(대소문자·앞뒤 공백 무시). researchers 테이블은 **읽기만** 한다.
 
@@ -52,12 +52,12 @@ class SyncError(RuntimeError):
 
 
 def is_available() -> bool:
-    return bool(users.user_db_url())
+    return bool(users.people_db_url())
 
 
 @contextmanager
 def _people_db():
-    url = users.user_db_url()
+    url = users.people_db_url()
     if not url:
         raise SyncError('People in SAIT DB(DATABASE_URL)가 설정되지 않았습니다.')
     connect_args = {'connect_timeout': 5} if url.startswith('postgresql') else {}
