@@ -284,3 +284,42 @@ def test_delivery_times_use_local_wall_clock(monkeypatch):
         row = s.get(db.MorningDigestDelivery, '2026-11-16')
     assert abs((row.started_at - before).total_seconds()) < 60
     assert abs((row.finished_at - before).total_seconds()) < 60
+
+
+def _one_task():
+    with db.transaction() as s:
+        s.add(Task(id=1, title='예산안 회신', status='진행', due_date='2026-11-16', owner='김담당'))
+
+
+def test_ai_summary_on_top_and_sent_list_unchanged(monkeypatch):
+    from services import llm
+    _one_task()
+    seen = {}
+    monkeypatch.setattr(llm, 'is_configured', lambda: True)
+    monkeypatch.setattr(llm, 'chat', lambda system, user: seen.setdefault('user', user) and
+                        '## 어제 진행 요약\n- 없음\n## 오늘 챙길 일\n- 예산안 회신 <긴급>\n## 지연·위험\n- 없음')
+    msg = digest.preview(date(2026, 11, 16), config())
+    assert '예산안 회신' in seen['user'] and '[오늘 마감·시작하는 업무]' in seen['user']
+    html_ = msg['table_html']
+    assert html_.index('오늘의 정리 (AI)') < html_.index('오늘 마감·시작하는 업무')
+    assert '<li>예산안 회신 &lt;긴급&gt;</li>' in html_ and '<h4' in html_
+    assert digest.preview(date(2026, 11, 16), config(ai_summary=False))['ai_summary'] == ''
+
+
+def test_ai_failure_still_builds_mail_with_reason(monkeypatch):
+    from services import llm
+    _one_task()
+    monkeypatch.setattr(llm, 'is_configured', lambda: True)
+
+    def boom(system, user):
+        raise llm.LLMError('LLM 응답이 비어 있습니다 — 답이 길이 한도에서 잘렸습니다 (현재 설정 LLM_MAX_TOKENS=512).')
+    monkeypatch.setattr(llm, 'chat', boom)
+    msg = digest.preview(date(2026, 11, 16), config())
+    assert msg['ai_summary'] == '' and 'LLM_MAX_TOKENS=512' in msg['ai_error']
+    assert 'AI 정리를 만들지 못했습니다' in msg['table_html'] and '예산안 회신' in msg['table_html']
+
+
+def test_ai_summary_setting_saved_and_defaults_on():
+    assert digest.settings()['ai_summary'] is True
+    assert digest.save(config(ai_summary=False))['ai_summary'] is False
+    assert digest.save(config(ai_summary=True))['ai_summary'] is True

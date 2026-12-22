@@ -158,7 +158,7 @@ def digest_settings():
                         html.H5('아침 요약 메일'),
                         html.P(
                             '지정 수신자에게 전체 업무의 전날 진행 상황과 오늘 마감·시작할 일, 지난 마감을 보냅니다. '
-                            '기본은 매일 오전 7시, 한국 시간입니다.',
+                            '맨 위에는 AI 가 이 목록을 읽고 정리한 글이 들어갑니다. 기본은 매일 오전 7시, 한국 시간입니다.',
                             className='text-muted',
                         ),
                         dbc.Label('수신자 (쉼표로 구분)'),
@@ -198,6 +198,11 @@ def digest_settings():
                                             id='dg-enabled',
                                             label='예약 발송 켜기',
                                             value=config['enabled'],
+                                        ),
+                                        dbc.Checkbox(
+                                            id='dg-ai',
+                                            label='맨 위에 AI 정리 넣기 (어제 진행·오늘 챙길 일·지연)',
+                                            value=config['ai_summary'],
                                         ),
                                     ],
                                     md=4,
@@ -253,7 +258,7 @@ def digest_settings():
     )
 
 
-def _config(to, at, zone, weekdays, enabled, url):
+def _config(to, at, zone, weekdays, enabled, url, ai=True):
     return dict(
         recipients=to or '',
         send_time=at or '07:00',
@@ -261,6 +266,7 @@ def _config(to, at, zone, weekdays, enabled, url):
         weekdays_only=bool(weekdays),
         enabled=bool(enabled),
         app_url=url or '',
+        ai_summary=bool(ai),
     )
 
 
@@ -279,10 +285,11 @@ def _config(to, at, zone, weekdays, enabled, url):
     State('dg-weekdays', 'value'),
     State('dg-enabled', 'value'),
     State('dg-url', 'value'),
+    State('dg-ai', 'value'),
     prevent_initial_call=True,
 )
-def digest_action(_s, _p, to, at, zone, weekdays, enabled, url):
-    config = _config(to, at, zone, weekdays, enabled, url)
+def digest_action(_s, _p, to, at, zone, weekdays, enabled, url, ai=True):
+    config = _config(to, at, zone, weekdays, enabled, url, ai)
     try:
         if ctx.triggered_id == 'dg-save':
             saved = morning_digest.save(config, auth.current_name())
@@ -324,7 +331,8 @@ def digest_action(_s, _p, to, at, zone, weekdays, enabled, url):
         attachments=[],
     )
     return (
-        '미리보기입니다. 발송 설정은 저장 버튼으로 반영하세요.',
+        '미리보기입니다. 발송 설정은 저장 버튼으로 반영하세요.'
+        + (f" AI 정리 실패: {draft['ai_error']}" if draft.get('ai_error') else ''),
         True,
         'info',
         frame,
