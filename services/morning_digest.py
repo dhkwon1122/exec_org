@@ -1,4 +1,8 @@
-"""지정 수신자에게 전체 업무의 전날 진행 상황·오늘 할 일을 매일 발송한다."""
+"""지정 수신자에게 전체 업무의 전날 진행 상황·오늘 할 일을 매일 발송한다.
+
+맨 위에는 AI 가 목록을 읽고 정리한 '오늘의 정리'(어제 진행 요약·오늘 챙길 일·지연/위험)를 넣는다(설정에서 끌 수 있음).
+AI 가 실패해도 메일은 그대로 보내고, 실패 사유(잘렸으면 현재 max_tokens 설정 포함)를 한 줄 적는다.
+"""
 
 import html
 import logging
@@ -11,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from services import db, mailer, outbox, store
+from services import db, llm, mailer, outbox, store
 from services.db import (
     HistoryEntry,
     MorningDigestConfig,
@@ -24,7 +28,8 @@ log = logging.getLogger(__name__)
 _started = False
 LIMIT = 100
 # 발송 중 바뀌면 그날 발송을 멈출 설정 — 수정한 사람·시작일 같은 기록용 값은 비교하지 않는다.
-SEND_KEYS = ('enabled', 'recipients', 'send_time', 'timezone', 'weekdays_only', 'app_url')
+SEND_KEYS = ('enabled', 'recipients', 'send_time', 'timezone', 'weekdays_only', 'app_url', 'ai_summary')
+AI_INPUT_CHARS = 12000  # AI 에게 넘길 목록 글자 수 상한 (많으면 앞부분만)
 
 
 def settings():
@@ -39,6 +44,7 @@ def settings():
             'app_url': row.app_url if row else os.environ.get('APP_PUBLIC_URL', ''),
             'updated_by': row.updated_by if row else '',
             'active_from': (row.active_from or '') if row else '',
+            'ai_summary': True if row is None or row.ai_summary is None else bool(row.ai_summary),
         }
 
 
@@ -83,6 +89,7 @@ def save(values, by='', now=None):
             zone,
         )
         row.weekdays_only = bool(values.get('weekdays_only'))
+        row.ai_summary = 1 if values.get('ai_summary', True) else 0
         row.app_url, row.updated_by = app_url, by
     return settings()
 
@@ -242,6 +249,7 @@ def preview(day=None, config=None):
                 len(rows) > LIMIT,
             )
         )
+    ai_text, ai_error = ai_summary(groups, day) if config.get('ai_summary', True) else ('', '')
     subject = f'[업무 아침 요약] {day.isoformat()} · 전날 진행 / 오늘 할 일'
     text = [
         subject,
@@ -253,6 +261,13 @@ def preview(day=None, config=None):
         f'<h2>{html.escape(subject)}</h2>',
         '<p>전체 업무의 전날 진행 상황과 오늘 확인할 일입니다.</p>',
     ]
+    if ai_text:
+        text += ['오늘의 정리 (AI)', ai_text, '']
+        body += ['<h3>오늘의 정리 (AI)</h3>', _summary_html(ai_text),
+                 '<p style="color:#888;font-size:12px">아래 목록을 AI 가 읽고 정리한 것입니다. 원문은 아래 링크로 확인하세요.</p>']
+    elif ai_error:
+        text += [f'(AI 정리를 만들지 못했습니다: {ai_error})', '']
+        body.append(f'<p style="color:#888;font-size:12px">AI 정리를 만들지 못했습니다: {html.escape(ai_error)}</p>')
     for title, items, limited in groups:
         text += [title] + [
             f'- {r["title"]} — {r["detail"]}\n  {r["href"]}' for r in items
@@ -273,10 +288,68 @@ def preview(day=None, config=None):
         text.append('')
     return {
         'subject': subject,
+        'ai_summary': ai_text,
+        'ai_error': ai_error,
         'text': '\n'.join(text),
         'table_html': ''.join(body),
         'day': day.isoformat(),
     }
+
+
+AI_SYSTEM = """너는 임원조직 담당 부서의 업무 비서다. 아침에 팀이 읽을 업무 진행 정리를 쓴다.
+- 주어진 목록에 있는 사실만 쓴다. 지어내지 않는다.
+- 한국어 개조식(명사형으로 끝맺음)으로 짧게. 업무명은 목록의 표기를 그대로 쓴다.
+- 아래 세 제목을 이 순서로, 각 제목 줄은 '## '로 시작하고 항목은 '- '로 시작한다. 해당 내용이 없으면 '- 없음'.
+## 어제 진행 요약
+## 오늘 챙길 일
+## 지연·위험
+- '어제 진행 요약'은 업무별로 묶어 무엇이 진행·결정·완료됐는지 3~8줄.
+- '오늘 챙길 일'은 오늘 마감·시작 업무와 지난 마감 중 급한 것을 우선순위 순으로 최대 7줄.
+- '지연·위험'은 마감이 지났거나 곧 다가오는데 진행 기록이 없는 업무를 최대 5줄.
+제목과 항목 외에 다른 말은 쓰지 않는다."""
+
+
+def ai_summary(groups, day) -> tuple[str, str]:
+    """목록(groups)을 AI 가 읽고 정리한 글 → (글, 오류). LLM 이 없거나 목록이 비었으면 ('', '')."""
+    if not llm.is_configured() or not any(items for _, items, _ in groups):
+        return '', ''
+    lines = [f'오늘: {day.isoformat()}']
+    for title, items, limited in groups:
+        lines.append(f'\n[{title}]' + (' (일부만)' if limited else ''))
+        lines += [f'- {r["title"]} — {r["detail"]}' for r in items] or ['- 없음']
+    src = '\n'.join(lines)
+    if len(src) > AI_INPUT_CHARS:
+        src = src[:AI_INPUT_CHARS] + '\n…(이하 생략)'
+    try:
+        return llm.chat(AI_SYSTEM, src).strip(), ''
+    except llm.LLMError as e:
+        log.warning('아침 요약 AI 정리 실패: %s', e)
+        return '', str(e)[:500]
+
+
+def _summary_html(text: str) -> str:
+    """'## 제목' / '- 항목' 글을 메일용 HTML 로 (그 밖의 줄은 문단)."""
+    out, in_list = [], False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(('- ', '* ', '• ')):
+            if not in_list:
+                out.append('<ul>')
+                in_list = True
+            out.append(f'<li>{html.escape(line[2:].strip())}</li>')
+            continue
+        if in_list:
+            out.append('</ul>')
+            in_list = False
+        if line.startswith('#'):
+            out.append(f'<h4 style="margin:12px 0 4px">{html.escape(line.lstrip("#").strip())}</h4>')
+        else:
+            out.append(f'<p>{html.escape(line)}</p>')
+    if in_list:
+        out.append('</ul>')
+    return ''.join(out)
 
 
 def deliveries(limit=14):

@@ -656,6 +656,8 @@ class MorningDigestConfig(Base):
     updated_by = Column(String(100), default='')
     # 이 날(설정 시간대의 YYYY-MM-DD)부터 발송. 발송 시각이 지난 뒤 켜거나 시각을 바꾸면 다음 날부터.
     active_from = Column(String(10), default='')
+    # 맨 위에 AI 가 정리한 진행 상황을 넣을지 — 비어 있으면(NULL, 예전 설정) 켜진 것으로 본다. 0 끔 / 1 켬
+    ai_summary = Column(Integer, nullable=True)
     updated_at = Column(DateTime, default=_now, onupdate=_now)
 
 

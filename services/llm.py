@@ -40,6 +40,7 @@ def is_configured() -> bool:
 
 _retry = contextvars.ContextVar('llm_retry', default=None)
 _truncated = contextvars.ContextVar('llm_truncated', default=False)  # 마지막 답이 길이 한도에서 잘렸는지
+_last_call = contextvars.ContextVar('llm_last_call', default=None)  # 마지막 호출의 상한·토큰 수 (잘림 안내용)
 RETRY_TEMPERATURE = 0.6
 MAX_PREVIOUS_CHARS = 3000
 
@@ -100,8 +101,10 @@ def chat(system: str, user: str, temperature: float = 0.2) -> str:
     if limit:
         payload['max_tokens'] = limit
     resp = _post(url, payload, headers)
+    dropped = False
     if resp.status_code == 400 and 'max_tokens' in payload and _too_long(resp.text):
         payload.pop('max_tokens')  # 적어 둔 상한이 서버 컨텍스트를 넘으면 상한 없이 (서버가 남은 만큼 쓴다)
+        dropped = True
         resp = _post(url, payload, headers)
     if resp.status_code != 200:
         raise LLMError(f'LLM HTTP {resp.status_code}: {resp.text[:300]}')
@@ -111,12 +114,18 @@ def chat(system: str, user: str, temperature: float = 0.2) -> str:
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         raise LLMError(f'LLM 응답 형식 오류: {resp.text[:300]}') from e
     _truncated.set(choice.get('finish_reason') == 'length')
+    try:
+        usage = resp.json().get('usage') or {}
+    except (ValueError, AttributeError):
+        usage = {}
+    _last_call.set({'limit': payload.get('max_tokens'), 'dropped': dropped,
+                    'prompt': usage.get('prompt_tokens'), 'completion': usage.get('completion_tokens')})
     # 추론형 모델은 content 를 비우고 reasoning_content 에만 답을 담기도 한다
     content = message.get('content') or message.get('reasoning_content') or ''
     # <think>…</think> 사고 과정은 버린다
     content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
     if not content:
-        raise LLMError('LLM 응답이 비어 있습니다' + (' — 답이 길이 한도에서 잘렸습니다 (LLM_MAX_TOKENS 를 늘리거나 max 로).'
+        raise LLMError('LLM 응답이 비어 있습니다' + (f' — 답이 길이 한도에서 잘렸습니다 ({limit_detail()}).'
                                               if _truncated.get() else '.'))
     return content
 
@@ -167,7 +176,34 @@ def _extract_json(text: str) -> dict:
 
 
 def _cut_note() -> str:
-    return ' (답이 길이 한도에서 잘림 — LLM_MAX_TOKENS 를 늘리거나 max 로)' if _truncated.get() else ''
+    return f' (답이 길이 한도에서 잘림 — {limit_detail()})' if _truncated.get() else ''
+
+
+def setting_label() -> str:
+    """지금 적용 중인 max_tokens 설정 — 'LLM_MAX_TOKENS=4096' / 'LLM2_MAX_TOKENS=max(상한 없음)'."""
+    name = next((n for n in ('LLM_MAX_TOKENS', 'LLM2_MAX_TOKENS') if (os.environ.get(n) or '').strip()), '')
+    n = max_tokens()
+    if n:
+        return f'{name}={n}'
+    raw = (os.environ.get(name) or '').strip() if name else ''
+    return f"{name or 'LLM_MAX_TOKENS'}={raw or 'max'}(상한 없음 — 서버 컨텍스트 한도까지)"
+
+
+def limit_detail() -> str:
+    """잘렸을 때 보여 줄 설정·토큰 수와 고칠 방법."""
+    info = _last_call.get() or {}
+    parts = [f'현재 설정 {setting_label()}']
+    if info.get('dropped'):
+        parts.append('설정값이 서버 한도를 넘어 이번에는 상한 없이 보냄')
+    used = [f"입력 {info['prompt']}" if info.get('prompt') is not None else '',
+            f"출력 {info['completion']}" if info.get('completion') is not None else '']
+    if any(used):
+        parts.append(' + '.join(u for u in used if u) + ' 토큰에서 끊김')
+    if info.get('limit'):
+        parts.append('LLM_MAX_TOKENS 를 늘리거나 max 로')
+    else:
+        parts.append('상한 없이도 잘렸으면 서버 컨텍스트(max_model_len)가 모자람 — 원문을 줄이거나 서버 설정을 늘릴 것')
+    return ' · '.join(parts)
 
 
 ANALYZE_SYSTEM = """너는 업무 기록을 정리하는 비서다. 사용자가 받아 적은 원문(회의 메모, 상사·동료 피드백, 구술 받아쓰기, 메신저 대화 등)을 읽고 나중에 검색하기 좋게 정리한다.

@@ -67,3 +67,31 @@ def test_cut_off_answer_says_so(calls):
     replies.append(_ok('{"title": "잘린', finish='length'))
     with pytest.raises(llm.LLMError, match='길이 한도에서 잘림'):
         llm._extract_json(llm.chat('s', 'u'))
+
+
+def test_cut_off_message_shows_current_setting_and_tokens(calls, monkeypatch):
+    monkeypatch.setenv('LLM_MAX_TOKENS', '4096')
+    _, replies = calls
+    replies.append(_Resp(200, {'choices': [{'message': {'content': '{"a": "잘'}, 'finish_reason': 'length'}],
+                               'usage': {'prompt_tokens': 1200, 'completion_tokens': 4096}}))
+    with pytest.raises(llm.LLMError) as e:
+        llm._extract_json(llm.chat('s', 'u'))
+    msg = str(e.value)
+    assert 'LLM_MAX_TOKENS=4096' in msg and '입력 1200 + 출력 4096 토큰' in msg and '늘리거나' in msg
+
+
+def test_empty_cut_off_with_no_limit_points_to_server_context(calls, monkeypatch):
+    monkeypatch.setenv('LLM2_MAX_TOKENS', 'max')
+    _, replies = calls
+    replies.append(_ok('', finish='length'))
+    with pytest.raises(llm.LLMError) as e:
+        llm.chat('s', 'u')
+    assert 'LLM2_MAX_TOKENS=max(상한 없음' in str(e.value) and 'max_model_len' in str(e.value)
+
+
+def test_cut_off_after_dropping_too_large_limit_says_so(calls, monkeypatch):
+    monkeypatch.setenv('LLM_MAX_TOKENS', '200000')
+    _, replies = calls
+    replies += [_Resp(400, text='maximum context length is 32768'), _ok('', finish='length')]
+    with pytest.raises(llm.LLMError, match='LLM_MAX_TOKENS=200000.*상한 없이 보냄'):
+        llm.chat('s', 'u')
