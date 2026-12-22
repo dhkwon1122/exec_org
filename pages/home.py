@@ -107,6 +107,7 @@ def _task_row(t: dict, level: int = 0, n_children: int = 0, n_done: int = 0, n_h
         html.Div([
             html.Div([
                 html.I(className='bi bi-arrow-return-right text-muted me-1') if level else None,
+                html.I(className='bi bi-star-fill text-warning me-1', title='중요 업무') if t.get('important') else None,
                 dcc.Link([html.Span(f"#{t['id']}", className='task-no'), t['title']], href=f"/task/{t['id']}",
                          className='task-title' + (' done' if done else '')),
                 html.Span(ui.source_icons(t), className='ms-1'),

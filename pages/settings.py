@@ -157,8 +157,9 @@ def digest_settings():
                     [
                         html.H5('아침 요약 메일'),
                         html.P(
-                            '지정 수신자에게 전체 업무의 전날 진행 상황과 오늘 마감·시작할 일, 지난 마감을 보냅니다. '
-                            '맨 위에는 AI 가 이 목록을 읽고 정리한 글이 들어갑니다. 기본은 매일 오전 7시, 한국 시간입니다.',
+                            '맨 위에 마감이 지났거나 7일 안에 마감이거나 중요 표시(업무 화면의 ☆)한 미완료 업무마다 '
+                            '진행 상황·다음 할 일·위험을 정리하고, 아래에 마감·중요·전날 완료·전날 기록 목록을 붙여 보냅니다. '
+                            '기본은 매일 오전 7시, 한국 시간입니다.',
                             className='text-muted',
                         ),
                         dbc.Label('수신자 (쉼표로 구분)'),
@@ -201,7 +202,7 @@ def digest_settings():
                                         ),
                                         dbc.Checkbox(
                                             id='dg-ai',
-                                            label='맨 위에 AI 정리 넣기 (어제 진행·오늘 챙길 일·지연)',
+                                            label='AI 로 업무별 브리핑 다듬기 (끄면 기록을 그대로 정리)',
                                             value=config['ai_summary'],
                                         ),
                                     ],
@@ -332,7 +333,7 @@ def digest_action(_s, _p, to, at, zone, weekdays, enabled, url, ai=True):
     )
     return (
         '미리보기입니다. 발송 설정은 저장 버튼으로 반영하세요.'
-        + (f" AI 정리 실패: {draft['ai_error']}" if draft.get('ai_error') else ''),
+        + (f" AI 브리핑 실패: {draft['ai_error']}" if draft.get('ai_error') else ''),
         True,
         'info',
         frame,

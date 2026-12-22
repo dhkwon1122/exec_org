@@ -251,6 +251,10 @@ def render(_, _t, _h, _d, tid):
     header = dbc.Card(dbc.CardBody([
         html.Div([
             html.H4([html.Span(f"#{t['id']} ", className='text-muted'), t['title']], className='mb-0 me-auto'),
+            dbc.Button([html.I(className='bi bi-star-fill me-1' if t.get('important') else 'bi bi-star me-1'),
+                        '중요' if t.get('important') else '중요 표시'],
+                       id='td-important', size='sm', color='warning', outline=not t.get('important'),
+                       title='중요 업무는 아침 브리핑 메일에서 진행 상황을 따로 정리하고 목록에 별로 표시합니다'),
             dbc.Select(id='td-status', value=t['status'], options=_opts(store.STATUSES),
                        style={'width': '110px'}, className='me-2'),
             dbc.Button([html.I(className='bi bi-pencil me-1'), '수정'], id='ed-open', color='secondary',
@@ -406,6 +410,17 @@ def change_status(status, tid, n):
     if not t or not status or status == t['status']:
         return no_update
     store.update_task(tid, author=author or '', status=status)
+    return (n or 0) + 1
+
+
+@callback(Output('td-refresh', 'data', allow_duplicate=True), Input('td-important', 'n_clicks'),
+          State('td-id', 'data'), State('td-refresh', 'data'), prevent_initial_call=True)
+def toggle_important(n_clicks, tid, n):
+    """중요 업무 표시 켜기/끄기."""
+    t = store.get_task(tid)
+    if not n_clicks or not t:  # 헤더가 다시 그려지며 버튼이 새로 생길 때의 빈 트리거
+        return no_update
+    store.update_task(tid, author=auth.current_name() or '', important=not t['important'])
     return (n or 0) + 1
 
 

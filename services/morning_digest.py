@@ -1,12 +1,15 @@
-"""지정 수신자에게 전체 업무의 전날 진행 상황·오늘 할 일을 매일 발송한다.
+"""지정 수신자에게 매일 아침 업무 진행 브리핑을 보낸다.
 
-맨 위에는 AI 가 목록을 읽고 정리한 '오늘의 정리'(어제 진행 요약·오늘 챙길 일·지연/위험)를 넣는다(설정에서 끌 수 있음).
-AI 가 실패해도 메일은 그대로 보내고, 실패 사유(잘렸으면 현재 max_tokens 설정 포함)를 한 줄 적는다.
+맨 위는 '업무별 진행 브리핑' — 마감이 지났거나 7일 안에 마감이거나 중요 표시한 미완료 업무마다
+지금 어디까지 왔는지·다음 할 일·위험(늦음, 오래 기록 없음)을 정리한다. 재료는 업무 요약(task_summary)과 최근 기록.
+AI 를 쓰면 AI 가 문장으로 다듬고, 끄거나 실패하면 기록을 그대로 정리한다(실패 사유도 한 줄).
+그 아래에 마감 지남·오늘·7일 내·중요·전날 완료·전날 기록 목록이 이어진다.
 """
 
 import html
 import logging
 import os
+import re
 import threading
 from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import urlsplit
@@ -18,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from services import db, llm, mailer, outbox, store
 from services.db import (
     HistoryEntry,
+    HistoryTask,
     MorningDigestConfig,
     MorningDigestDelivery,
     OutboundMail,
@@ -29,7 +33,10 @@ _started = False
 LIMIT = 100
 # 발송 중 바뀌면 그날 발송을 멈출 설정 — 수정한 사람·시작일 같은 기록용 값은 비교하지 않는다.
 SEND_KEYS = ('enabled', 'recipients', 'send_time', 'timezone', 'weekdays_only', 'app_url', 'ai_summary')
-AI_INPUT_CHARS = 12000  # AI 에게 넘길 목록 글자 수 상한 (많으면 앞부분만)
+AI_INPUT_CHARS = 16000  # AI 에게 넘길 재료 글자 수 상한 (많으면 앞부분만)
+FOCUS_LIMIT = 15  # 브리핑할 업무 수 (급한 순)
+RECENT_RECORDS = 4  # 업무마다 넣을 최근 기록 수
+IDLE_DAYS = 7  # 이만큼 새 기록이 없으면 '확인 필요'
 
 
 def settings():
@@ -212,7 +219,27 @@ def preview(day=None, config=None):
                 .limit(LIMIT + 1)
             )
         )
-    groups = []
+        important = list(
+            s.scalars(
+                active.where(Task.important.is_(True))
+                .order_by(Task.due_date == '', Task.due_date, Task.id)
+                .limit(LIMIT + 1)
+            )
+        )
+        focus = _focus_tasks(day, overdue, today_due, important, soon)
+        facts = [_task_facts(s, t, why, day) for t, why in focus]
+    briefing, ai_error = _briefing(facts, day, use_ai=config.get('ai_summary', True))
+
+    def task_rows(rows):
+        return [
+            {
+                'title': ('★ ' if t.important else '') + t.title,
+                'detail': f'{t.status} · 담당 {t.owner or "미지정"} · 시작 {t.start_date or "-"} · 마감 {t.due_date or "-"}',
+                'href': f'{base}/task/{t.id}',
+            }
+            for t in rows[:LIMIT]
+        ]
+
     history_rows = []
     for h in hist[:LIMIT]:
         event_day = h.occurred_at.strftime('%Y-%m-%d') if h.occurred_at else ''
@@ -228,46 +255,43 @@ def preview(day=None, config=None):
                 'href': f'{base}/history/{h.id}',
             }
         )
+    # 브리핑 아래 목록 — 챙길 업무 먼저, 전날 기록은 맨 끝
+    groups = [
+        (title, task_rows(rows), len(rows) > LIMIT)
+        for title, rows in [
+            ('마감이 지난 미완료 업무', overdue),
+            ('오늘 마감·시작하는 업무', today_due),
+            ('다가오는 마감 (7일)', soon),
+            ('중요 업무', important),
+            ('전날 완료한 업무', done),
+        ]
+    ]
     groups.append(('전날 진행·입력·수정한 기록', history_rows, len(hist) > LIMIT))
-    for title, rows in [
-        ('전날 완료한 업무', done),
-        ('오늘 마감·시작하는 업무', today_due),
-        ('마감이 지난 미완료 업무', overdue),
-        ('다가오는 마감 (7일)', soon),
-    ]:
-        groups.append(
-            (
-                title,
-                [
-                    {
-                        'title': t.title,
-                        'detail': f'{t.status} · 담당 {t.owner or "미지정"} · 시작 {t.start_date or "-"} · 마감 {t.due_date or "-"}',
-                        'href': f'{base}/task/{t.id}',
-                    }
-                    for t in rows[:LIMIT]
-                ],
-                len(rows) > LIMIT,
-            )
-        )
-    ai_text, ai_error = ai_summary(groups, day) if config.get('ai_summary', True) else ('', '')
-    subject = f'[업무 아침 요약] {day.isoformat()} · 전날 진행 / 오늘 할 일'
+    subject = (f'[업무 브리핑] {day.isoformat()} · 마감 지남 {min(len(overdue), LIMIT)} · '
+               f'7일 내 마감 {min(len(today_due) + len(soon), LIMIT)} · 중요 {min(len(important), LIMIT)}')
     text = [
         subject,
         f'전체 업무 기준 · {config["timezone"]} · 전날 {yesterday.isoformat()}',
         '업무 상태·미완료 여부는 생성 시점 기준입니다. 기한은 지정된 업무 날짜를 따릅니다.',
         '',
+        '업무별 진행 브리핑' + (' (AI)' if briefing['ai'] else ''),
+        briefing['text'] or '- 마감이 지났거나 7일 안에 마감이거나 중요 표시한 미완료 업무가 없습니다.',
+        '',
     ]
     body = [
         f'<h2>{html.escape(subject)}</h2>',
-        '<p>전체 업무의 전날 진행 상황과 오늘 확인할 일입니다.</p>',
+        '<p>마감이 지났거나 곧 마감인 업무, 중요 업무의 진행 상황입니다. 아래에 전체 목록이 이어집니다.</p>',
+        '<h3>업무별 진행 브리핑' + (' (AI)' if briefing['ai'] else '') + '</h3>',
+        _summary_html(briefing['text'], base) if briefing['text'] else
+        '<p>마감이 지났거나 7일 안에 마감이거나 중요 표시한 미완료 업무가 없습니다.</p>',
     ]
-    if ai_text:
-        text += ['오늘의 정리 (AI)', ai_text, '']
-        body += ['<h3>오늘의 정리 (AI)</h3>', _summary_html(ai_text),
-                 '<p style="color:#888;font-size:12px">아래 목록을 AI 가 읽고 정리한 것입니다. 원문은 아래 링크로 확인하세요.</p>']
-    elif ai_error:
-        text += [f'(AI 정리를 만들지 못했습니다: {ai_error})', '']
-        body.append(f'<p style="color:#888;font-size:12px">AI 정리를 만들지 못했습니다: {html.escape(ai_error)}</p>')
+    if briefing['ai']:
+        body.append('<p style="color:#888;font-size:12px">업무 요약·최근 기록을 AI 가 읽고 정리한 것입니다. '
+                    '업무 번호를 누르면 원문으로 갑니다.</p>')
+    if ai_error:
+        text += [f'(AI 브리핑을 만들지 못해 기록을 그대로 정리했습니다: {ai_error})', '']
+        body.append('<p style="color:#888;font-size:12px">AI 브리핑을 만들지 못해 기록을 그대로 정리했습니다: '
+                    f'{html.escape(ai_error)}</p>')
     for title, items, limited in groups:
         text += [title] + [
             f'- {r["title"]} — {r["detail"]}\n  {r["href"]}' for r in items
@@ -288,47 +312,145 @@ def preview(day=None, config=None):
         text.append('')
     return {
         'subject': subject,
-        'ai_summary': ai_text,
+        'briefing': briefing['text'],
+        'ai_summary': briefing['text'] if briefing['ai'] else '',
         'ai_error': ai_error,
+        'focus_ids': [f['id'] for f in facts],
         'text': '\n'.join(text),
         'table_html': ''.join(body),
         'day': day.isoformat(),
     }
 
 
-AI_SYSTEM = """너는 임원조직 담당 부서의 업무 비서다. 아침에 팀이 읽을 업무 진행 정리를 쓴다.
-- 주어진 목록에 있는 사실만 쓴다. 지어내지 않는다.
-- 한국어 개조식(명사형으로 끝맺음)으로 짧게. 업무명은 목록의 표기를 그대로 쓴다.
-- 아래 세 제목을 이 순서로, 각 제목 줄은 '## '로 시작하고 항목은 '- '로 시작한다. 해당 내용이 없으면 '- 없음'.
-## 어제 진행 요약
-## 오늘 챙길 일
-## 지연·위험
-- '어제 진행 요약'은 업무별로 묶어 무엇이 진행·결정·완료됐는지 3~8줄.
-- '오늘 챙길 일'은 오늘 마감·시작 업무와 지난 마감 중 급한 것을 우선순위 순으로 최대 7줄.
-- '지연·위험'은 마감이 지났거나 곧 다가오는데 진행 기록이 없는 업무를 최대 5줄.
-제목과 항목 외에 다른 말은 쓰지 않는다."""
+# ── 업무별 진행 브리핑 ─────────────────────────────────────────────────
+
+def _focus_tasks(day, overdue, today_due, important, soon):
+    """브리핑할 업무 — 마감 지남 → 오늘 마감 → 중요 → 7일 내 마감 순, 겹치면 한 번만 (이유는 모아서)."""
+    picked, why = [], {}
+    for rows, label in [(overdue, None), (today_due, None), (important, '중요'), (soon, None)]:
+        for t in rows:
+            if t.id not in why:
+                picked.append(t)
+                why[t.id] = []
+            if label and label not in why[t.id]:
+                why[t.id].append(label)
+    for t in picked:
+        due = _due_label(t.due_date, day)
+        if due:
+            why[t.id].insert(0, due)
+        if t.important and '중요' not in why[t.id]:
+            why[t.id].append('중요')
+        if t.start_date == day.isoformat() and t.due_date != day.isoformat():
+            why[t.id].append('오늘 시작')
+    return [(t, why[t.id]) for t in picked[:FOCUS_LIMIT]]
 
 
-def ai_summary(groups, day) -> tuple[str, str]:
-    """목록(groups)을 AI 가 읽고 정리한 글 → (글, 오류). LLM 이 없거나 목록이 비었으면 ('', '')."""
-    if not llm.is_configured() or not any(items for _, items, _ in groups):
-        return '', ''
-    lines = [f'오늘: {day.isoformat()}']
-    for title, items, limited in groups:
-        lines.append(f'\n[{title}]' + (' (일부만)' if limited else ''))
-        lines += [f'- {r["title"]} — {r["detail"]}' for r in items] or ['- 없음']
-    src = '\n'.join(lines)
+def _due_label(due, day):
+    try:
+        gap = (date.fromisoformat(due) - day).days
+    except (TypeError, ValueError):
+        return ''
+    if gap < 0:
+        return f'마감 {-gap}일 지남'
+    if gap == 0:
+        return '오늘 마감'
+    return f'마감 D-{gap}' if gap <= 7 else ''
+
+
+def _task_facts(s, t, why, day):
+    """업무 하나를 브리핑할 재료 — 상태·담당·마감, 저장된 업무 요약, 최근 기록, 남은 하위 업무."""
+    from services import task_summary
+    scope = store.task_scope(t.id)
+    cond = HistoryEntry.task_id.in_(scope) | HistoryEntry.id.in_(
+        select(HistoryTask.history_id).where(HistoryTask.task_id.in_(scope)))
+    recent = s.scalars(select(HistoryEntry).where(cond, HistoryEntry.entry_type.notin_(store.AUTO_ENTRY_TYPES))
+                       .order_by(HistoryEntry.occurred_at.desc(), HistoryEntry.id.desc()).limit(RECENT_RECORDS)).all()
+    open_kids = s.scalars(select(Task.title).where(Task.id.in_(scope[1:] or [0]), Task.status != '완료')
+                          .order_by(Task.due_date == '', Task.due_date, Task.id).limit(5)).all()
+    summary = task_summary.get(t.id) or {}
+    last = recent[0].occurred_at.date() if recent and recent[0].occurred_at else None
+    return {
+        'id': t.id, 'title': t.title, 'why': why, 'status': t.status, 'owner': t.owner or '미지정',
+        'due': t.due_date or '-',
+        'overview': summary.get('overview', '') if summary.get('has') else '',
+        'next': (summary.get('next') or [])[:3] if summary.get('has') else [],
+        'records': [f"{h.occurred_at:%m-%d} [{h.entry_type}] {(h.title or h.summary or h.content or '')[:80]}"
+                    for h in recent],
+        'idle_days': (day - last).days if last else None,
+        'open_subtasks': list(open_kids),
+    }
+
+
+def _facts_text(f):
+    lines = [f"## #{f['id']} {f['title']} [{' · '.join(f['why'])}]",
+             f"- 상태 {f['status']} · 담당 {f['owner']} · 마감 {f['due']}"
+             + (f" · 마지막 기록 {f['idle_days']}일 전" if f['idle_days'] is not None else ' · 기록 없음')]
+    if f['overview']:
+        lines.append(f"- 업무 요약: {f['overview'][:400]}")
+    lines += [f'- 기록 {r}' for r in f['records']]
+    if f['open_subtasks']:
+        lines.append('- 남은 하위 업무: ' + ', '.join(f['open_subtasks']))
+    if f['next']:
+        lines.append('- 남은 일: ' + ', '.join(f['next']))
+    return '\n'.join(lines)
+
+
+def _plain_briefing(facts):
+    """AI 없이 — 업무마다 지금 상태·최근 진행·다음 할 일을 기록 그대로."""
+    out = []
+    for f in facts:
+        out.append(f"## #{f['id']} {f['title']} [{' · '.join(f['why'])}]")
+        progress = f['overview'] or (f['records'][0] if f['records'] else '진행 기록 없음')
+        out.append(f"- 진행: {progress[:300]} (담당 {f['owner']}, {f['status']})")
+        nxt = f['next'] or f['open_subtasks'][:3]
+        if nxt:
+            out.append('- 다음: ' + ', '.join(nxt))
+        if f['idle_days'] is None or f['idle_days'] >= IDLE_DAYS:
+            out.append('- 확인 필요: ' + ('진행 기록 없음' if f['idle_days'] is None
+                                        else f"{f['idle_days']}일째 새 기록 없음"))
+    return '\n'.join(out)
+
+
+AI_SYSTEM = """너는 임원조직 담당 부서의 업무 비서다. 아침에 팀장이 읽을 업무 진행 브리핑을 쓴다.
+대상은 마감이 지났거나 곧 마감이거나 중요 표시한 미완료 업무다. 주어진 자료에 있는 사실만 쓰고 지어내지 않는다.
+한국어 개조식(명사형으로 끝맺음)으로 짧게 쓴다.
+
+형식 (다른 말은 쓰지 않는다):
+## 한눈에
+- 오늘 가장 먼저 챙길 것과 전체 흐름 2~3줄
+## #번호 업무명 [자료의 대괄호 안 표시 그대로]
+- 진행: 지금 어디까지 왔는지 (최근 기록·업무 요약 근거, 날짜가 있으면 함께) 1~2줄
+- 다음: 남은 일·다음 단계 1줄
+- 위험: 마감 대비 늦거나 오래 기록이 없거나 막힌 점 — 없으면 이 줄은 쓰지 않음
+
+업무는 자료에 나온 순서(급한 순) 그대로, 자료의 모든 업무를 빠짐없이 쓴다. '## #번호 업무명'은 자료 표기 그대로 쓴다."""
+
+
+def _briefing(facts, day, use_ai=True):
+    """{'text', 'ai'}, 오류 — AI 를 못 쓰면 기록 그대로 정리한 글 (오류가 있으면 그 사유)."""
+    if not facts:
+        return {'text': '', 'ai': False}, ''
+    plain = _plain_briefing(facts)
+    if not use_ai or not llm.is_configured():
+        return {'text': plain, 'ai': False}, ''
+    src = f'오늘: {day.isoformat()}\n\n' + '\n\n'.join(_facts_text(f) for f in facts)
     if len(src) > AI_INPUT_CHARS:
         src = src[:AI_INPUT_CHARS] + '\n…(이하 생략)'
     try:
-        return llm.chat(AI_SYSTEM, src).strip(), ''
+        out = llm.chat(AI_SYSTEM, src).strip()
     except llm.LLMError as e:
-        log.warning('아침 요약 AI 정리 실패: %s', e)
-        return '', str(e)[:500]
+        log.warning('아침 브리핑 AI 정리 실패: %s', e)
+        return {'text': plain, 'ai': False}, str(e)[:500]
+    if not out:
+        return {'text': plain, 'ai': False}, 'AI 가 빈 답을 보냈습니다.'
+    return {'text': out, 'ai': True}, ''
 
 
-def _summary_html(text: str) -> str:
-    """'## 제목' / '- 항목' 글을 메일용 HTML 로 (그 밖의 줄은 문단)."""
+_TASK_HEAD = re.compile(r'^#(\d+)\b')
+
+
+def _summary_html(text: str, base: str = '') -> str:
+    """'## 제목' / '- 항목' 글을 메일용 HTML 로 (그 밖의 줄은 문단). '## #12 …' 제목은 업무 화면 링크로."""
     out, in_list = [], False
     for raw in text.splitlines():
         line = raw.strip()
@@ -344,7 +466,12 @@ def _summary_html(text: str) -> str:
             out.append('</ul>')
             in_list = False
         if line.startswith('#'):
-            out.append(f'<h4 style="margin:12px 0 4px">{html.escape(line.lstrip("#").strip())}</h4>')
+            head = line.lstrip('#').strip()
+            m = _TASK_HEAD.match(head)
+            inner = html.escape(head)
+            if m and base:
+                inner = f'<a href="{html.escape(base, quote=True)}/task/{m.group(1)}">{inner}</a>'
+            out.append(f'<h4 style="margin:14px 0 4px">{inner}</h4>')
         else:
             out.append(f'<p>{html.escape(line)}</p>')
     if in_list:

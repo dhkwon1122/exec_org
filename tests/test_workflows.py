@@ -216,3 +216,17 @@ def test_task_history_filters_auto_before_pagination():
     rendered, maximum, _ = task_detail.render_history(None, None, None, 1, t['id'])
     assert '찾아야 할 기록' in str(rendered) and maximum == 1
     assert task_detail.render_history(None, None, None, 1, t['id'], True)[1] == 2
+
+
+def test_task_page_star_toggles_important(monkeypatch):
+    import app  # noqa: F401
+    from pages import task_detail
+    t = store.create_task('중요 표시 업무')
+    header = str(task_detail.render(0, None, None, None, t['id'])[0])
+    assert 'td-important' in header and '중요 표시' in header
+    assert task_detail.toggle_important(None, t['id'], 0) is task_detail.no_update  # 다시 그릴 때 빈 트리거
+    assert task_detail.toggle_important(1, t['id'], 0) == 1
+    assert store.get_task(t['id'])['important'] is True
+    assert 'bi-star-fill' in str(task_detail.render(0, None, None, None, t['id'])[0])
+    task_detail.toggle_important(2, t['id'], 1)
+    assert store.get_task(t['id'])['important'] is False

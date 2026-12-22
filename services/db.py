@@ -67,6 +67,7 @@ class Task(Base):
     # 예전 '할 일'을 업무로 합치며 들어온 칸 — 담당자(사용자 DB user_id, 이름은 owner), 완료 시각,
     # 이 업무를 만든 사람, AI 가 이 업무를 제안한 이력(메모)
     assignee_id = Column(String(100), default='')
+    important = Column(Boolean, default=False, index=True)  # 중요 업무 — 아침 브리핑·목록에서 먼저
     done_at = Column(DateTime, nullable=True)
     created_by = Column(String(100), default='')
     source_history_id = Column(Integer, ForeignKey('history.id', ondelete='SET NULL', use_alter=True,

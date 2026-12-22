@@ -58,6 +58,7 @@ def _task_dict(t: Task) -> dict:
         'source_history_id': t.source_history_id, 'source_mail_id': t.source_mail_id,
         'created_at': _dt(t.created_at), 'updated_at': _dt(t.updated_at),
         'report_target': t.report_target or '', 'report_log': _report_log(t.report_log),
+        'important': bool(t.important),
     }
 
 
@@ -215,7 +216,7 @@ def get_task(task_id: int) -> dict | None:
 
 def update_task(task_id: int, author: str = '', **fields) -> dict:
     """assignees([{'name', 'user_id'}]) 나 owner(쉼표로 여러 이름)로 담당자를 바꾼다."""
-    allowed = {'title', 'description', 'status', 'tags', 'parent_id', 'start_date', 'due_date'}
+    allowed = {'title', 'description', 'status', 'tags', 'parent_id', 'start_date', 'due_date', 'important'}
     with db.SessionLocal() as s:
         t = s.get(Task, task_id)
         if t is None:
@@ -233,6 +234,10 @@ def update_task(task_id: int, author: str = '', **fields) -> dict:
                 if v != t.status:
                     _log(s, t.id, '상태변경', f'{t.status} → {v}', author)
                     t.done_at = datetime.now().replace(microsecond=0) if v == '완료' else None
+            if k == 'important':
+                v = bool(v)
+                if v != bool(t.important):
+                    _log(s, t.id, '상태변경', '중요 업무로 표시' if v else '중요 표시 해제', author)
             if k == 'tags':
                 v = ', '.join(v) if isinstance(v, list) else ', '.join(_tags(v))
             if k == 'parent_id':

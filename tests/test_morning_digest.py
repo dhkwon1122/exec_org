@@ -131,7 +131,8 @@ def test_yesterday_progress_today_work_all_owners_and_escape():
         assert title in text
     for title in ('휴지통 업무', '휴지통 기록', '기간 밖 업무'):
         assert title not in text
-    assert text.count('오늘 시작 겸 지난 마감') == 1
+    lists = text[text.index('마감이 지난 미완료 업무\n'):]  # 브리핑 아래 목록에서는 한 번만
+    assert lists.count('오늘 시작 겸 지난 마감') == 1
     assert '<script>' not in html and '&lt;script&gt;' in html
     assert f'https://work.example/history/{yesterday["id"]}' in html
     assert f'https://work.example/task/{t["id"]}' in html
@@ -142,7 +143,8 @@ def test_truncation_is_explicit(monkeypatch):
     for i in range(3):
         store.create_task(f'오늘{i}', due_date='2026-11-16')
     text = digest.preview('2026-11-16', config())['text']
-    assert '표시 한도 2건' in text and '오늘2' not in text
+    lists = text[text.index('마감이 지난 미완료 업무\n'):]
+    assert '표시 한도 2건' in lists and '오늘2' not in lists
 
 
 def test_timezone_window_handles_dst(monkeypatch):
@@ -286,27 +288,52 @@ def test_delivery_times_use_local_wall_clock(monkeypatch):
     assert abs((row.finished_at - before).total_seconds()) < 60
 
 
-def _one_task():
+def _one_task(**kw):
     with db.transaction() as s:
-        s.add(Task(id=1, title='예산안 회신', status='진행', due_date='2026-11-16', owner='김담당'))
+        s.add(Task(id=1, title='예산안 회신', status='진행', due_date='2026-11-16', owner='김담당', **kw))
 
 
-def test_ai_summary_on_top_and_sent_list_unchanged(monkeypatch):
+def test_briefing_covers_overdue_soon_important_in_urgency_order(monkeypatch):
     from services import llm
-    _one_task()
+    monkeypatch.setattr(llm, 'is_configured', lambda: False)
+    late = store.create_task('지난 마감 보고', due_date='2026-11-10', owner='이담당')
+    soon = store.create_task('다음 주 행사', due_date='2026-11-20')
+    imp = store.create_task('장기 과제', due_date='2026-12-30')
+    store.update_task(imp['id'], important=True)
+    store.create_task('먼 업무', due_date='2026-12-30')
+    store.add_history(late['id'], '초안 작성 완료', occurred_at='2026-11-14')
+    msg = digest.preview(date(2026, 11, 16), config())
+    b = msg['briefing']
+    assert msg['focus_ids'] == [late['id'], imp['id'], soon['id']]
+    assert f"#{late['id']} 지난 마감 보고 [마감 6일 지남]" in b and '초안 작성 완료' in b
+    assert '[중요]' in b and '[마감 D-4]' in b and '먼 업무' not in b
+    assert '진행 기록 없음' in b  # 기록 없는 업무는 확인 필요
+    assert msg['subject'].startswith('[업무 브리핑] 2026-11-16 · 마감 지남 1 · 7일 내 마감 1 · 중요 1')
+    h = msg['table_html']
+    assert h.index('업무별 진행 브리핑') < h.index('마감이 지난 미완료 업무') < h.index('전날 진행·입력·수정한 기록')
+    assert f'<a href="https://work.example/task/{late["id"]}">#{late["id"]}' in h
+    assert '★ 장기 과제' in msg['text']
+
+
+def test_ai_briefing_gets_task_facts_and_sent_on_top(monkeypatch):
+    from services import llm
+    _one_task(important=True)
+    store.add_history(1, '실무 협의', occurred_at='2026-11-13')
     seen = {}
     monkeypatch.setattr(llm, 'is_configured', lambda: True)
     monkeypatch.setattr(llm, 'chat', lambda system, user: seen.setdefault('user', user) and
-                        '## 어제 진행 요약\n- 없음\n## 오늘 챙길 일\n- 예산안 회신 <긴급>\n## 지연·위험\n- 없음')
+                        '## 한눈에\n- 예산안 회신 오늘 마감\n## #1 예산안 회신 [오늘 마감 · 중요]\n- 진행: 협의 <완료>')
     msg = digest.preview(date(2026, 11, 16), config())
-    assert '예산안 회신' in seen['user'] and '[오늘 마감·시작하는 업무]' in seen['user']
-    html_ = msg['table_html']
-    assert html_.index('오늘의 정리 (AI)') < html_.index('오늘 마감·시작하는 업무')
-    assert '<li>예산안 회신 &lt;긴급&gt;</li>' in html_ and '<h4' in html_
-    assert digest.preview(date(2026, 11, 16), config(ai_summary=False))['ai_summary'] == ''
+    assert '## #1 예산안 회신 [오늘 마감 · 중요]' in seen['user'] and '실무 협의' in seen['user']
+    assert '마지막 기록 3일 전' in seen['user']
+    h = msg['table_html']
+    assert '업무별 진행 브리핑 (AI)' in h and '<li>진행: 협의 &lt;완료&gt;</li>' in h
+    assert '<a href="https://work.example/task/1">#1 예산안 회신' in h
+    plain = digest.preview(date(2026, 11, 16), config(ai_summary=False))
+    assert plain['ai_summary'] == '' and '- 진행: ' in plain['briefing']
 
 
-def test_ai_failure_still_builds_mail_with_reason(monkeypatch):
+def test_ai_failure_falls_back_to_plain_briefing_with_reason(monkeypatch):
     from services import llm
     _one_task()
     monkeypatch.setattr(llm, 'is_configured', lambda: True)
@@ -316,7 +343,18 @@ def test_ai_failure_still_builds_mail_with_reason(monkeypatch):
     monkeypatch.setattr(llm, 'chat', boom)
     msg = digest.preview(date(2026, 11, 16), config())
     assert msg['ai_summary'] == '' and 'LLM_MAX_TOKENS=512' in msg['ai_error']
-    assert 'AI 정리를 만들지 못했습니다' in msg['table_html'] and '예산안 회신' in msg['table_html']
+    assert 'AI 브리핑을 만들지 못해' in msg['table_html'] and '#1 예산안 회신 [오늘 마감]' in msg['briefing']
+
+
+def test_important_flag_toggles_and_is_logged():
+    t = store.create_task('보고서')
+    assert store.get_task(t['id'])['important'] is False
+    store.update_task(t['id'], author='나', important=True)
+    assert store.get_task(t['id'])['important'] is True
+    store.update_task(t['id'], author='나', important=False)
+    with db.SessionLocal() as s:
+        logs = [h.content for h in s.query(HistoryEntry).filter_by(task_id=t['id'])]
+    assert any('중요 업무로 표시' in c for c in logs) and any('중요 표시 해제' in c for c in logs)
 
 
 def test_ai_summary_setting_saved_and_defaults_on():
